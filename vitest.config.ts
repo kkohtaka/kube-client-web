@@ -44,6 +44,26 @@ export default defineConfig({
         "json-summary",
         "lcov",
       ],
+      // Floors that make pnpm test:coverage fail when coverage falls. Each
+      // is the figure the unit tests reached when it was set, cut (not
+      // rounded) to two decimals. Raise one by hand, in a pull request of its
+      // own; autoUpdate stays off so a run never rewrites this file.
+      // Lines and branches only: statements say nearly what lines say, and
+      // branches is what falls when an error path loses its test.
+      thresholds: {
+        autoUpdate: false,
+        // All of src/ together (the files below included).
+        lines: 97.28,
+        branches: 92.13,
+        // The files where a fault that no test sees costs most (#52), each
+        // with its own floor. A key that matches no file checks nothing, so
+        // rename a key with its file.
+        "src/watch.ts": { lines: 98, branches: 91.8 },
+        "src/informer.ts": { lines: 97.93, branches: 93.02 },
+        "src/shared-informer.ts": { lines: 98.61, branches: 86.11 },
+        "src/oidc.ts": { lines: 93.97, branches: 89.14 },
+        "src/backoff.ts": { lines: 100, branches: 100 },
+      },
     },
     projects: [
       {
