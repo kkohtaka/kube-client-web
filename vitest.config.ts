@@ -18,6 +18,33 @@ function browser(...names: (typeof browsers)[number][]) {
 
 export default defineConfig({
   test: {
+    // Measured only when a run asks for it (pnpm test:coverage). Coverage is
+    // set for the whole run, not per project, and is meant for the unit
+    // project: the browser projects would need a provider that works outside
+    // Chromium.
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.ts"],
+      exclude: [
+        "src/**/*.test.ts",
+        "src/fake-page.ts",
+        "src/fake-server.ts",
+        // Types and re-exports only: nothing in them runs, and they would
+        // show as empty rows.
+        "src/index.ts",
+        "src/types.ts",
+      ],
+      // A failing run is when the figures are wanted most.
+      reportOnFailure: true,
+      reporter: [
+        "text",
+        // Every file, fully covered or not, written to coverage/coverage.txt
+        // for CI to put on the summary of a run.
+        ["text", { file: "coverage.txt", skipFull: false, maxCols: 200 }],
+        "json-summary",
+        "lcov",
+      ],
+    },
     projects: [
       {
         test: {
