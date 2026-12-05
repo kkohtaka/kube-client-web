@@ -31,7 +31,19 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
-      - run: pnpm test
+      - run: pnpm test:coverage
+      # The coverage of the unit tests, for the run's summary page. Nothing
+      # fails on the figures yet.
+      - name: Write coverage to the job summary
+        if: ${{ !cancelled() && hashFiles('coverage/coverage.txt') != '' }}
+        run: |
+          {
+            echo '## Coverage of the unit tests'
+            echo
+            echo '```'
+            cat coverage/coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: pnpm build
       - run: pnpm check:package
       - run: pnpm demo:build
