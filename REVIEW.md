@@ -21,6 +21,10 @@ is wrong or unproven; do not approve. Merging is a person's decision.
 - **Tests whose assertions changed.** Read these before the code. A test
   changed to agree with new behaviour needs a reason in the pull request. A
   removed or skipped test does too.
+- **Changed lines no unit test runs.** The `Untested lines` workflow lists
+  them on the summary of its run and annotates the first on the diff. Each
+  wants a test, or a reason in the pull request, such as a line that only the
+  end-to-end suites can reach.
 - **Anything that makes CI check less:** `|| true`, `continue-on-error`, a
   narrowed `include`, a longer timeout without a reason, a job condition.
 - **Workflows.** Actions pinned to a commit, the least `permissions` that do
