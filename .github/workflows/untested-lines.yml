@@ -1,0 +1,54 @@
+
+name: Untested lines
+
+# Lists the lines of src/ that a pull request adds or changes and that no unit
+# test runs, on the summary of the run, with annotations on the first of them.
+# It only reports.
+#
+# A workflow of its own for the reason Pull request size has one: the base of
+# the pull request is known here and not where CI checks a pushed branch. It
+# runs the unit tests again, which takes seconds, and needs nothing but the
+# history, so it is safe for forks.
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      # Also when the base branch changes, which changes what is compared.
+      - edited
+
+permissions:
+  contents: read
+
+concurrency:
+  group: untested-lines-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  untested-lines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The head of the pull request, not the merge with its base, so that
+          # the line numbers of the coverage report match the diff.
+          ref: ${{ github.event.pull_request.head.sha }}
+          # The merge base of the pull request has to be in the clone.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: .github/scripts/untested-lines.test.sh
+      - run: pnpm test:coverage
+      - name: List the changed lines no unit test runs
+        if: ${{ !cancelled() && hashFiles('coverage/lcov.info') != '' }}
+        run: .github/scripts/untested-lines.sh "$BASE" "$HEAD"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
