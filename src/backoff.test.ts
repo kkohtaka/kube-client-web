@@ -24,6 +24,15 @@ describe("Backoff", () => {
     random.mockReturnValue(1);
     expect(backoff.next()).toBe(50);
   });
+
+  it("randomizes half of each delay when no jitter is given", () => {
+    const random = vi.spyOn(Math, "random");
+    const backoff = new Backoff({ initialDelayMs: 100, factor: 1 });
+    random.mockReturnValue(0);
+    expect(backoff.next()).toBe(100);
+    random.mockReturnValue(1);
+    expect(backoff.next()).toBe(50);
+  });
 });
 
 describe("sleep", () => {
@@ -48,5 +57,28 @@ describe("sleep", () => {
     const sleeping = sleep(10_000, abort.signal);
     abort.abort(reason);
     await expect(sleeping).rejects.toBe(reason);
+  });
+
+  it("clears its timer when aborted", async () => {
+    vi.useFakeTimers();
+    const abort = new AbortController();
+    const sleeping = sleep(10_000, abort.signal);
+    expect(vi.getTimerCount()).toBe(1);
+    abort.abort(new Error("stop"));
+    await expect(sleeping).rejects.toThrow("stop");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops listening to the signal once the delay has passed", async () => {
+    vi.useFakeTimers();
+    const { signal } = new AbortController();
+    const add = vi.spyOn(signal, "addEventListener");
+    const remove = vi.spyOn(signal, "removeEventListener");
+    const sleeping = sleep(100, signal);
+    await vi.advanceTimersByTimeAsync(100);
+    await sleeping;
+    expect(add).toHaveBeenCalledTimes(1);
+    const [type, listener] = add.mock.calls[0] ?? [];
+    expect(remove).toHaveBeenCalledWith(type, listener);
   });
 });
