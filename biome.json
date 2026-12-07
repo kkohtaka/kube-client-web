@@ -1,7 +1,15 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.6/schema.json",
   "files": {
-    "includes": ["**", "!**/dist", "!coverage", "!.changeset/*.md", "!CHANGELOG.md"]
+    "includes": [
+      "**",
+      "!**/dist",
+      "!coverage",
+      "!reports",
+      "!.stryker-tmp",
+      "!.changeset/*.md",
+      "!CHANGELOG.md"
+    ]
   },
   "formatter": {
     "indentStyle": "space",

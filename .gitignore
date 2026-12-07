@@ -3,6 +3,8 @@ dist/
 examples/demo/screenshots/
 e2e/.oidc/
 coverage/
+reports/
+.stryker-tmp/
 *.tsbuildinfo
 .DS_Store
 .env

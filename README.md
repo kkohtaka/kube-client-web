@@ -509,6 +509,17 @@ when the lines or branches covered fall below the floors under
 `coverage.thresholds` in `vitest.config.ts`, and CI runs it. `pnpm test`
 does not measure, so it does not check the floors either.
 
+`pnpm test:mutation` runs mutation testing with
+[StrykerJS](https://stryker-mutator.io/): it changes the code of the files
+named in `stryker.config.mjs` in small ways, such as a flipped condition or a
+removed call, and runs the unit tests against each change. A change that no
+test notices points at a missing or weak assertion. It takes a few minutes and
+writes the reports to `reports/mutation/`; open
+`reports/mutation/index.html` to see each change and whether a test noticed
+it. No score fails it. The `Mutation testing` workflow runs it weekly and by
+hand, and puts the score and the changes no test noticed on the summary of
+its run.
+
 End-to-end tests run in Chromium, Firefox and WebKit against a local
 [kind](https://kind.sigs.k8s.io/) cluster:
 
