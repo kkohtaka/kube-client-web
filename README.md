@@ -595,6 +595,11 @@ A pull request may change at most 600 lines, not counting lockfiles, the
 changelog and changesets. The `Pull request size` workflow checks this. For a
 change that cannot be split, a maintainer adds the `large-change` label.
 
+The ruleset for `main` requires the `check` and `e2e` jobs of the CI workflow
+to pass: a pull request cannot be merged while either of them has failed or
+has not reported yet. It does not require the branch to be up to date with
+`main` first.
+
 ### Releasing
 
 Releases are driven by [Changesets](https://changesets.dev/).
