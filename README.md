@@ -531,6 +531,18 @@ pnpm test:e2e:faults   # restarts the API server and revokes a token
 pnpm e2e:down
 ```
 
+Playwright's browsers never put a page in the background, so a few tests
+run in a real Firefox instead, driven from Node through geckodriver
+(`e2e/real/`). They take Firefox and geckodriver from the machine:
+geckodriver from the `PATH` or `GECKODRIVER`, Firefox from `FIREFOX_BIN` or
+wherever geckodriver finds it; the dev container below has neither. They
+run headless; `HEADED=1` shows the window. The `Real browsers` workflow
+runs them once a day, not on every push.
+
+```sh
+pnpm test:real
+```
+
 ### Dev container
 
 The repository includes a [dev container](https://containers.dev/) with

@@ -1,0 +1,45 @@
+name: Real browsers
+
+# Tests in real browsers, not Playwright's builds, which never put a page in
+# the background (#39). They wait for minutes by nature, so they run once a day
+# and by hand, not on every push, and no branch rule requires them.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-browsers
+  cancel-in-progress: false
+
+jobs:
+  firefox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Firefox and geckodriver are the runner image's own, so a run uses the
+      # release users got that week; the versions go on the summary.
+      - name: Show Firefox and geckodriver versions
+        run: |
+          {
+            echo '## Browsers'
+            echo
+            echo '```'
+            firefox --version
+            geckodriver --version | sed -n 1p
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The same cluster as the e2e job of CI, for the tests of informers in a
+      # background tab that are to come (#39). The first test does not use it.
+      - run: pnpm e2e:up
+      - run: pnpm test:real

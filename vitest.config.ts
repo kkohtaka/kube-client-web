@@ -104,6 +104,20 @@ export default defineConfig({
           hookTimeout: 60_000,
         },
       },
+      {
+        // Real Firefox, not Playwright's build, so that a tab behind another
+        // one is really in the background (#39). Driven from Node like the
+        // oidc project: a test page in the background would slow down the
+        // test runner too. Starting Firefox takes several seconds, and the
+        // tests to come wait for a tab in the background on purpose.
+        test: {
+          name: "real",
+          include: ["e2e/real/*.test.ts"],
+          environment: "node",
+          testTimeout: 60_000,
+          hookTimeout: 60_000,
+        },
+      },
       // Tests that break the cluster on purpose. They would disturb the other
       // tests and each other, so each browser gets a project of its own and
       // the test:e2e:faults script runs them one after the other.
