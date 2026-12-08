@@ -6,8 +6,8 @@
 # It also accepts ID tokens of the Dex instance from dex.yaml, which runs in
 # the cluster on the node's network. That way the browser on the host and the
 # API server in the node both reach it as https://127.0.0.1:5556, the address
-# the tokens name as their issuer. cluster-up.sh creates the CA in .oidc
-# before the cluster.
+# the tokens name as their issuer. cluster-up.sh creates the CA in .oidc, or
+# in E2E_OIDC_DIR, before the cluster, and mounts it from there.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: kube-client-web

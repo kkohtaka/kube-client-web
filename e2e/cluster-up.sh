@@ -10,31 +10,49 @@ context="kind-${name}"
 issuer=https://127.0.0.1:5556/dex
 
 # The API server only starts with the CA of the OpenID Connect provider in
-# place, so it is made before the cluster. It is kept for the next cluster.
+# place, so it is made before the cluster. It is kept for the next cluster, in
+# .oidc or in E2E_OIDC_DIR, which scripts/e2e-shared.sh sets to a directory
+# outside the checkout so that one cluster serves every checkout of a machine.
 # The serial file is named because LibreSSL, the openssl of macOS, otherwise
 # writes it to the working directory as .srl, where git sees it.
-if [ ! -f .oidc/tls.crt ]; then
-  mkdir -p .oidc
+oidc="${E2E_OIDC_DIR:-.oidc}"
+mkdir -p "${oidc}"
+oidc="$(cd "${oidc}" && pwd)"
+if [ ! -f "${oidc}/tls.crt" ]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
     -subj "/CN=kube-client-web e2e CA" \
-    -keyout .oidc/ca.key -out .oidc/ca.crt 2>/dev/null
+    -keyout "${oidc}/ca.key" -out "${oidc}/ca.crt" 2>/dev/null
   openssl req -newkey rsa:2048 -nodes -subj "/CN=dex" \
-    -keyout .oidc/tls.key -out .oidc/tls.csr 2>/dev/null
-  openssl x509 -req -in .oidc/tls.csr -days 3650 \
-    -CA .oidc/ca.crt -CAkey .oidc/ca.key \
-    -CAserial .oidc/ca.srl -CAcreateserial \
+    -keyout "${oidc}/tls.key" -out "${oidc}/tls.csr" 2>/dev/null
+  openssl x509 -req -in "${oidc}/tls.csr" -days 3650 \
+    -CA "${oidc}/ca.crt" -CAkey "${oidc}/ca.key" \
+    -CAserial "${oidc}/ca.srl" -CAcreateserial \
     -extfile <(printf 'subjectAltName=IP:127.0.0.1,DNS:localhost') \
-    -out .oidc/tls.crt 2>/dev/null
+    -out "${oidc}/tls.crt" 2>/dev/null
 fi
 
 if ! kind get clusters | grep -qx "${name}"; then
-  kind create cluster --config kind-config.yaml --wait 120s
+  # The node mounts the CA from where it is kept.
+  replacement="$(printf '%s' "${oidc}/ca.crt" | sed 's/[\\&#]/\\&/g')"
+  sed "s#hostPath: ./.oidc/ca.crt#hostPath: ${replacement}#" kind-config.yaml >"${oidc}/kind-config.yaml"
+  if ! grep -Fqx "      - hostPath: ${oidc}/ca.crt" "${oidc}/kind-config.yaml"; then
+    echo "Could not point the mount of the CA in kind-config.yaml at ${oidc}/ca.crt." >&2
+    exit 1
+  fi
+  kind create cluster --config "${oidc}/kind-config.yaml" --wait 120s
 fi
 
 if ! kubectl --context "${context}" -n kube-system get pods -l component=kube-apiserver -o yaml |
   grep -q -- "--oidc-issuer-url=${issuer}"; then
   echo "The cluster was created before the tests needed OpenID Connect." >&2
   echo "Run 'pnpm e2e:down' and then 'pnpm e2e:up' again." >&2
+  exit 1
+fi
+if ! docker exec "${name}-control-plane" cat /etc/kubernetes/oidc/ca.crt 2>/dev/null |
+  cmp -s - "${oidc}/ca.crt"; then
+  echo "The cluster trusts another OpenID Connect CA than ${oidc}/ca.crt." >&2
+  echo "If it is the one that pnpm e2e:shared keeps, run the tests through pnpm e2e:shared." >&2
+  echo "Otherwise it was made from another checkout: run 'pnpm e2e:down' and then 'pnpm e2e:up' again." >&2
   exit 1
 fi
 
@@ -66,7 +84,7 @@ kubectl --context "${context}" -n kube-system wait pod --all --for=condition=Rea
 kubectl --context "${context}" create namespace dex --dry-run=client -o yaml |
   kubectl --context "${context}" apply -f -
 kubectl --context "${context}" -n dex create secret tls dex-tls \
-  --cert=.oidc/tls.crt --key=.oidc/tls.key --dry-run=client -o yaml |
+  --cert="${oidc}/tls.crt" --key="${oidc}/tls.key" --dry-run=client -o yaml |
   kubectl --context "${context}" apply -f -
 kubectl --context "${context}" apply -f dex.yaml
 kubectl --context "${context}" -n dex rollout status deployment/dex --timeout=180s
@@ -87,7 +105,7 @@ fi
 # it. Wait until it accepts a token, so that the tests do not have to.
 echo "Waiting for the API server to accept tokens from ${issuer}"
 for attempt in $(seq 1 60); do
-  token="$(curl -fsS --cacert .oidc/ca.crt "${issuer}/token" \
+  token="$(curl -fsS --cacert "${oidc}/ca.crt" "${issuer}/token" \
     -d grant_type=password -d client_id=kube-client-web \
     -d username=jane@example.com -d password=password \
     --data-urlencode "scope=openid email" 2>/dev/null |
