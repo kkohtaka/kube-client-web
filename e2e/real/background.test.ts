@@ -36,10 +36,10 @@ beforeAll(async () => {
     logLevel: "warn",
     server: {
       host: "127.0.0.1",
-      // No hot reloading: a page with an open WebSocket is throttled less in
-      // the background, and a reload would lose the record. Vite's client
-      // still comes with the page; it fails to connect and logs that.
-      hmr: false,
+      // No WebSocket server, so no hot reloading: a page with an open
+      // WebSocket is throttled less in the background, and a reload would
+      // lose the record. Vite's client still comes with the page; it fails
+      // to connect and logs that.
       ws: false,
       proxy: {
         // Through the dev server, Firefox neither has to trust the API
@@ -130,6 +130,20 @@ function added(record: PageRecord, name: string): Entry | undefined {
   return of(record, "add").find((entry) => entry.name === name);
 }
 
+/** Whether two ticks in a row, with none on time between them, came 500 ms late or more. */
+function throttled(gaps: { at: number; ms: number }[]): boolean {
+  return gaps.some((gap, i) => {
+    const previous = gaps[i - 1];
+    return (
+      previous !== undefined &&
+      previous.ms >= 500 &&
+      gap.ms >= 500 &&
+      // The tick before this one was the previous gap's.
+      gap.at - previous.at <= gap.ms + 50
+    );
+  });
+}
+
 /** Opens the page in the tab the session started with and waits until it watches. */
 async function openPage(labelSelector: string, reconnectAfterHiddenMs: number): Promise<Tab> {
   const query = new URLSearchParams({
@@ -171,12 +185,12 @@ describe("an informer in a background tab of real Firefox", () => {
     const hiddenAt = await hide(tab);
     // Make the change once Firefox treats the page as one in the background,
     // which Playwright's builds never do: its timer, due every 100 ms, has
-    // come half a second late or more twice. A single stall, such as from
+    // come half a second late or more twice in a row. A single stall, such as from
     // opening a tab, would not do that; Firefox's limit for a background tab
     // is a second.
     await until(
       tab,
-      (r) => of(r, "gap").filter((gap) => gap.at > hiddenAt && gap.ms >= 500).length >= 2,
+      (r) => throttled(of(r, "gap").filter((gap) => gap.at > hiddenAt)),
       "the page's timer to be slowed down while hidden",
     );
     await createConfigMap(namespace, during, labels);
