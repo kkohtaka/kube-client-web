@@ -1,10 +1,11 @@
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
+import { type BrowserName, selectedBrowsers } from "./e2e/browsers.ts";
 import { commands } from "./e2e/commands.ts";
 
-const browsers = ["chromium", "firefox", "webkit"] as const;
+const browsers = selectedBrowsers();
 
-function browser(...names: (typeof browsers)[number][]) {
+function browser(...names: BrowserName[]) {
   return {
     enabled: true,
     headless: true,
@@ -120,7 +121,8 @@ export default defineConfig({
       },
       // Tests that break the cluster on purpose. They would disturb the other
       // tests and each other, so each browser gets a project of its own and
-      // the test:e2e:faults script runs them one after the other.
+      // the test:e2e:faults script (e2e/faults/run.sh) runs them one after the
+      // other.
       ...browsers.map((name) => ({
         test: {
           name: `faults-${name}`,
