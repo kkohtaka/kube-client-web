@@ -383,7 +383,11 @@ describe("watch", () => {
     const events = resource.watch({ signal: abort.signal });
     expect((await events.next()).value).toEqual(added("a", "1"));
 
-    // Aborted while the consumer holds the event, not while the watch waits.
+    // Aborted while the consumer holds the event, not while the watch waits:
+    // the next read and the watch's own abort promise have then both failed
+    // already, and waitFor races the read first, so the body's own error is
+    // what reaches the catch in watchOnce, which has to turn it into the
+    // reason. Were the abort promise raced first, this would pass without it.
     const reason = new Error("stop");
     abort.abort(reason);
     await expect(settled(events.next())).rejects.toBe(reason);
