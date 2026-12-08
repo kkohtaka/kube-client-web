@@ -36,8 +36,10 @@ beforeAll(async () => {
     logLevel: "warn",
     server: {
       host: "127.0.0.1",
-      // No connection for hot reloading: a page with an open WebSocket is
-      // throttled less in the background, and a reload would lose the record.
+      // No hot reloading: a page with an open WebSocket is throttled less in
+      // the background, and a reload would lose the record. Vite's client
+      // still comes with the page; it fails to connect and logs that.
+      hmr: false,
       ws: false,
       proxy: {
         // Through the dev server, Firefox neither has to trust the API
@@ -169,11 +171,12 @@ describe("an informer in a background tab of real Firefox", () => {
     const hiddenAt = await hide(tab);
     // Make the change once Firefox treats the page as one in the background,
     // which Playwright's builds never do: its timer, due every 100 ms, has
-    // come half a second late or more. Opening a tab does not hold it up
-    // that long; Firefox's limit for a background tab is a second.
+    // come half a second late or more twice. A single stall, such as from
+    // opening a tab, would not do that; Firefox's limit for a background tab
+    // is a second.
     await until(
       tab,
-      (r) => of(r, "gap").some((gap) => gap.at > hiddenAt && gap.ms >= 500),
+      (r) => of(r, "gap").filter((gap) => gap.at > hiddenAt && gap.ms >= 500).length >= 2,
       "the page's timer to be slowed down while hidden",
     );
     await createConfigMap(namespace, during, labels);
