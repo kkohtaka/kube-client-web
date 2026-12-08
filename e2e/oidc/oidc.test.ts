@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { type Browser, type BrowserType, chromium, firefox, type Page, webkit } from "playwright";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type BrowserName, selectedBrowsers } from "../browsers.ts";
 import { createConfigMap, kubectl } from "../kubectl.ts";
 
 /**
@@ -27,11 +28,8 @@ afterAll(async () => {
   await server?.close();
 });
 
-const browsers: [string, BrowserType][] = [
-  ["chromium", chromium],
-  ["firefox", firefox],
-  ["webkit", webkit],
-];
+const types: Record<BrowserName, BrowserType> = { chromium, firefox, webkit };
+const browsers = selectedBrowsers().map((name): [string, BrowserType] => [name, types[name]]);
 
 describe.each(browsers)("signing in with OpenID Connect in %s", (_name, type) => {
   let browser: Browser;

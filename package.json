@@ -43,7 +43,7 @@
     "test:watch": "vitest --project unit",
     "test:mutation": "stryker run",
     "test:e2e": "vitest run --project e2e",
-    "test:e2e:faults": "vitest run --project faults-chromium && vitest run --project faults-firefox && vitest run --project faults-webkit",
+    "test:e2e:faults": "./e2e/faults/run.sh",
     "test:oidc": "vitest run --project oidc",
     "test:demo": "vitest run --project demo",
     "test:real": "vitest run --project real",
