@@ -303,7 +303,12 @@ describe("watch", () => {
     expect(connection.signal.aborted).toBe(false);
 
     await vi.advanceTimersByTimeAsync(100);
-    expect(await second).toBeInstanceOf(WatchTimeoutError);
+    const error = await second;
+    expect(error).toBeInstanceOf(WatchTimeoutError);
+    expect(error).toMatchObject({
+      name: "WatchTimeoutError",
+      message: "the watch received nothing for 1000 ms",
+    });
     expect(connection.signal.aborted).toBe(true);
   });
 
@@ -318,6 +323,70 @@ describe("watch", () => {
 
     await vi.advanceTimersByTimeAsync(5000);
     expect((await events.next()).value).toEqual(added("b", "2"));
+  });
+
+  it("skips lines that hold only whitespace", async () => {
+    const { server, resource } = setup();
+    const events = resource.watch();
+    const first = events.next();
+    const connection = await server.connection(0);
+    connection.sendBytes(new TextEncoder().encode(" \n\t\r\n"));
+    connection.send(added("a", "1"));
+    connection.close();
+
+    expect([(await first).value, ...(await take(events, 5))]).toEqual([added("a", "1")]);
+  });
+
+  it("throws when a response has no body", async () => {
+    const { server, resource } = setup();
+    server.answers.push(new Response(null, { status: 200 }));
+    await expect(resource.watch().next()).rejects.toThrow("the watch response has no body");
+  });
+
+  it("throws an ApiError with status 500 for an ERROR event without a Status", async () => {
+    const { server, resource } = setup();
+    const first = resource.watch().next();
+    (await server.connection(0)).send({ type: "ERROR" });
+
+    const error = await first.catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 500, message: "the watch ended with an error" });
+  });
+
+  it("rejects with the abort reason of a signal that was aborted before it started", async () => {
+    const { server, resource } = setup();
+    const reason = new Error("stop");
+    // The fake server cannot fail a request whose signal is already aborted,
+    // so only the watch itself can end this.
+    const first = resource.watch({ signal: AbortSignal.abort(reason) }).next();
+    await expect(settled(first)).rejects.toBe(reason);
+    expect(server.connections).toHaveLength(1);
+  });
+
+  it("rejects with the abort reason when the fetch fails the body with an error of its own", async () => {
+    // As WebKit does: the body fails with its own error, not the abort reason.
+    const fetch: typeof globalThis.fetch = async (_input, init) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`${JSON.stringify(added("a", "1"))}\n`));
+          init?.signal?.addEventListener("abort", () =>
+            controller.error(new TypeError("Load failed")),
+          );
+        },
+      });
+      return new Response(body, { status: 200 });
+    };
+    const resource = createClient({ baseUrl: "https://k8s.example.test", fetch }).resource(
+      configMaps,
+    );
+    const abort = new AbortController();
+    const events = resource.watch({ signal: abort.signal });
+    expect((await events.next()).value).toEqual(added("a", "1"));
+
+    // Aborted while the consumer holds the event, not while the watch waits.
+    const reason = new Error("stop");
+    abort.abort(reason);
+    await expect(settled(events.next())).rejects.toBe(reason);
   });
 });
 
@@ -587,6 +656,52 @@ describe("watchWithReconnect", () => {
     await events.return();
   });
 
+  it("retries an ERROR event without a Status as a server error", async () => {
+    vi.useFakeTimers();
+    const { server, resource } = setup();
+    const reconnects: ReconnectInfo[] = [];
+    const events = resource.watchWithReconnect({
+      resourceVersion: "5",
+      backoff,
+      onReconnect: (info) => reconnects.push(info),
+    });
+    const first = events.next();
+    (await server.connection(0)).send({ type: "ERROR" });
+    await vi.advanceTimersByTimeAsync(100);
+
+    const next = await server.connection(1);
+    expect(next.url.searchParams.get("resourceVersion")).toBe("5");
+    expect(reconnects).toHaveLength(1);
+    expect(reconnects[0]?.error).toMatchObject({ status: 500 });
+    expect(reconnects[0]?.delayMs).toBe(100);
+    next.send(added("a", "6"));
+    await first;
+    await events.return();
+  });
+
+  it("yields an event without metadata and keeps the version it had", async () => {
+    const { server, resource } = setup();
+    const errors: unknown[] = [];
+    const events = resource.watchWithReconnect({
+      resourceVersion: "5",
+      backoff,
+      onReconnect: ({ error }) => errors.push(error),
+    });
+    const first = events.next();
+    const connection = await server.connection(0);
+    connection.send({ type: "ADDED", object: { data: { a: "b" } } });
+    expect((await first).value).toEqual({ type: "ADDED", object: { data: { a: "b" } } });
+
+    const second = events.next();
+    connection.close();
+    const next = await server.connection(1);
+    expect(next.url.searchParams.get("resourceVersion")).toBe("5");
+    expect(errors).toEqual([undefined]);
+    next.send(added("c", "6"));
+    await second;
+    await events.return();
+  });
+
   it("throws when the resource version has expired, without reconnecting", async () => {
     const { server, resource } = setup();
     const events = resource.watchWithReconnect({ resourceVersion: "5", backoff });
@@ -613,13 +728,17 @@ describe("watchWithReconnect", () => {
   it("stops with the abort reason while connected", async () => {
     const { server, resource } = setup();
     const abort = new AbortController();
-    const first = resource.watchWithReconnect({ signal: abort.signal, backoff }).next();
+    const onReconnect = vi.fn();
+    const first = resource
+      .watchWithReconnect({ signal: abort.signal, backoff, onReconnect })
+      .next();
     await server.connection(0);
 
     const reason = new Error("stop");
     abort.abort(reason);
     await expect(settled(first)).rejects.toBe(reason);
     expect(server.connections).toHaveLength(1);
+    expect(onReconnect).not.toHaveBeenCalled();
   });
 
   it("stops with the abort reason while waiting to reconnect", async () => {
@@ -657,7 +776,9 @@ describe("a connection the server should have ended", () => {
     await vi.advanceTimersByTimeAsync(39_999);
     expect(connection.signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(await second).toBeInstanceOf(WatchTimeoutError);
+    const error = await second;
+    expect(error).toBeInstanceOf(WatchTimeoutError);
+    expect(error).toMatchObject({ message: "the server did not end the watch when it was due" });
     expect(connection.signal.aborted).toBe(true);
   });
 
