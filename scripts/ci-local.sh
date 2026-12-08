@@ -26,11 +26,12 @@
 # large-change label, which only the person who merges adds.
 #
 # The e2e job needs Docker, kind and kubectl, and Chromium, Firefox and WebKit
-# with their system libraries. Without a Docker daemon it is skipped with a
-# warning, and the summary says so: put that under "Not verified". The kind
-# cluster has a fixed name and fixed ports, so runs on one machine take turns
-# (flock). A cluster made from another checkout trusts that checkout's
-# OpenID Connect CA, so it is made anew; one made from this checkout is kept.
+# with their system libraries; E2E_BROWSERS=chromium,firefox leaves out a
+# browser the machine cannot start, which then goes under "Not verified".
+# Without a Docker daemon it is skipped with a warning, and the summary says
+# so: put that under "Not verified". It runs on the kind cluster that
+# scripts/e2e-shared.sh keeps for every checkout of the machine, and holds its
+# lock, so runs on one machine take turns; see that script.
 set -euo pipefail
 
 self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
@@ -52,6 +53,10 @@ for arg in "$@"; do
 done
 
 cd "$(git rev-parse --show-toplevel)"
+. scripts/e2e-shared.sh
+if [ "$e2e" = auto ]; then
+  e2e_with_docker_group "$self" "$@"
+fi
 
 ran=()
 skipped=()
@@ -143,25 +148,21 @@ fi
 if [ "$e2e" != no ]; then
   # Without --with-deps, which needs root: a missing system library shows as
   # a browser that fails to start.
-  step playwright pnpm exec playwright install chromium firefox webkit
+  if ! browsers=$(node --input-type=module -e \
+    'const { selectedBrowsers } = await import("./e2e/browsers.ts"); console.log(selectedBrowsers().join(" "))'); then
+    failed+=("e2e (E2E_BROWSERS)")
+    summary
+    exit 1
+  fi
+  read -ra browsers <<<"$browsers"
+  step playwright pnpm exec playwright install "${browsers[@]}"
+  if [ -n "${E2E_BROWSERS:-}" ]; then
+    skipped+=("browsers other than ${browsers[*]} (E2E_BROWSERS)")
+  fi
 
-  if command -v flock >/dev/null; then
-    lock="${XDG_RUNTIME_DIR:-/tmp}/kube-client-web-e2e.lock"
-    exec 9>"$lock"
-    if ! flock --nonblock 9; then
-      echo "Another e2e run holds ${lock}; waiting for it." >&2
-      flock 9
-    fi
-  else
-    echo "warning: no flock here; nothing keeps another run off the cluster." >&2
-  fi
-  # The node holds the CA the API server trusts for OpenID Connect tokens.
-  if kind get clusters 2>/dev/null | grep -qx kube-client-web &&
-    ! docker exec kube-client-web-control-plane cat /etc/kubernetes/oidc/ca.crt 2>/dev/null |
-    cmp -s - e2e/.oidc/ca.crt; then
-    echo "The kind cluster was made from another checkout; making it anew." >&2
-    step e2e:down pnpm e2e:down
-  fi
+  e2e_lock
+  trap e2e_restore EXIT
+  step e2e:prepare e2e_prepare
   step e2e:up pnpm e2e:up
   step test:e2e pnpm test:e2e
   step test:oidc pnpm test:oidc

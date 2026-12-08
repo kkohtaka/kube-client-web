@@ -535,6 +535,18 @@ pnpm test:e2e:faults   # restarts the API server and revokes a token
 pnpm e2e:down
 ```
 
+On a machine with several checkouts, such as git worktrees, `pnpm e2e:shared`
+keeps one cluster for all of them and for later runs: it waits for a lock
+while another run uses the cluster, keeps the OpenID Connect CA outside the
+checkout, and brings the API server back after the fault tests. Given a
+command, it runs it against the cluster while it holds the lock; `pnpm
+ci:local` runs its e2e job this way. `E2E_BROWSERS=chromium,firefox` leaves
+out a browser that cannot start on the machine.
+
+```sh
+pnpm e2e:shared pnpm test:e2e
+```
+
 Playwright's browsers never put a page in the background, so a few tests
 run in a real Firefox instead, driven from Node through geckodriver
 (`e2e/real/`). They take Firefox and geckodriver from the machine:
