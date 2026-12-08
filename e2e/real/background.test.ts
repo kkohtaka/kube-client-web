@@ -17,6 +17,8 @@ const namespace = "kube-client-web-e2e";
 let server: ViteDevServer;
 let url: string;
 let browser: RealFirefox;
+/** The tab brought to the front to cover the page's, opened once. */
+let cover: Tab | undefined;
 const leftovers: string[] = [];
 
 beforeAll(async () => {
@@ -34,6 +36,9 @@ beforeAll(async () => {
     logLevel: "warn",
     server: {
       host: "127.0.0.1",
+      // No connection for hot reloading: a page with an open WebSocket is
+      // throttled less in the background, and a reload would lose the record.
+      ws: false,
       proxy: {
         // Through the dev server, Firefox neither has to trust the API
         // server's certificate nor needs CORS, and the token stays out of the
@@ -143,7 +148,11 @@ async function openPage(labelSelector: string, reconnectAfterHiddenMs: number): 
 
 /** Brings another tab to the front and waits until the page's tab is hidden. */
 async function hide(tab: Tab): Promise<number> {
-  await browser.openTab("about:blank");
+  if (cover) {
+    await cover.activate();
+  } else {
+    cover = await browser.openTab("about:blank");
+  }
   const record = await until(tab, (r) => visibility(r) === "hidden", "the tab to be hidden");
   return of(record, "visibility").at(-1)?.at ?? Date.now();
 }
@@ -159,10 +168,12 @@ describe("an informer in a background tab of real Firefox", () => {
 
     const hiddenAt = await hide(tab);
     // Make the change once Firefox treats the page as one in the background,
-    // which Playwright's builds never do: its timer has come late.
+    // which Playwright's builds never do: its timer, due every 100 ms, has
+    // come half a second late or more. Opening a tab does not hold it up
+    // that long; Firefox's limit for a background tab is a second.
     await until(
       tab,
-      (r) => of(r, "gap").some((gap) => gap.at > hiddenAt),
+      (r) => of(r, "gap").some((gap) => gap.at > hiddenAt && gap.ms >= 500),
       "the page's timer to be slowed down while hidden",
     );
     await createConfigMap(namespace, during, labels);
