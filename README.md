@@ -502,6 +502,10 @@ pnpm install
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
+`pnpm ci:local` runs what CI runs for a pull request, the e2e tests included
+when Docker is there, and ends with a summary of what passed and what it
+skipped (`scripts/ci-local.sh`).
+
 `pnpm test:coverage` runs the unit tests and measures which lines of `src/`
 they run. It prints a table and writes the reports to `coverage/`; open
 `coverage/lcov-report/index.html` to see the lines no test runs. It fails
