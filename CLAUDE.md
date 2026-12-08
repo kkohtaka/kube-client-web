@@ -8,19 +8,8 @@ second reader would.
 
 ## Checking a change
 
-Before pushing, run what CI runs for a pull request, on the commit to be
-pushed, and say in the pull request what ran and what did not:
-
-```sh
-pnpm ci:local
-```
-
-It runs the install with the lockfile, the steps of the `check` and `e2e`
-jobs, and the `Pull request size` and `Untested lines` checks, and ends with a
-summary of what passed and what it skipped; what it skipped goes under "Not
-verified". Without Docker it skips the e2e job; `--no-e2e` skips it on
-purpose. It refuses uncommitted changes unless given `--allow-dirty`. While
-working, the quicker loop is:
+Run these before proposing a change, and say in the pull request what ran and
+what did not:
 
 ```sh
 pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm check:package
@@ -35,11 +24,8 @@ pnpm test:demo
 pnpm test:e2e:faults
 ```
 
-While working, run the ones the change touches; before pushing, `pnpm
-ci:local` runs all of them. If they cannot run where you work, say so under
-"Not verified" instead of leaving it out; CI runs all of them. The cluster has
-a fixed name and fixed ports, so on a machine that other checkouts share, a
-`pnpm ci:local` from one of them may make it anew under a run of yours.
+Run the ones the change touches. If they cannot run where you work, say so
+under "Not verified" instead of leaving it out; CI runs all of them.
 
 ## Tests and CI are not to be bent
 
