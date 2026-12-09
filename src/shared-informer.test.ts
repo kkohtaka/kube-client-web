@@ -155,6 +155,45 @@ describe("SharedInformerFactory", () => {
     expect(server.watches).toHaveLength(informers.length);
   });
 
+  it("keeps informers apart that differ only in API group", async () => {
+    const { server, factory } = setup();
+    const widgets = (group: string) =>
+      defineResource({ group, version: "v1", resource: "widgets", namespaced: true });
+    const informers = [
+      factory.informer(widgets("a.example.com"), { namespace: "default" }),
+      factory.informer(widgets("b.example.com"), { namespace: "default" }),
+    ];
+    server.lists.push(list("10", []), list("10", []));
+
+    await Promise.all(informers.map((informer) => informer.start()));
+
+    expect(server.listRequests.map(({ url }) => url.pathname)).toEqual([
+      "/apis/a.example.com/v1/namespaces/default/widgets",
+      "/apis/b.example.com/v1/namespaces/default/widgets",
+    ]);
+  });
+
+  it("treats an empty API group like a missing one", async () => {
+    const { server, factory } = setup();
+    // A second list, so that informers that do not share fail on the count
+    // below rather than wait for a list that never comes.
+    server.lists.push(list("10", []), list("10", []));
+    const first = factory.informer(configMaps, { namespace: "default" });
+    const second = factory.informer(
+      defineResource<ConfigMap>({
+        group: "",
+        version: "v1",
+        resource: "configmaps",
+        namespaced: true,
+      }),
+      { namespace: "default" },
+    );
+
+    await Promise.all([first.start(), second.start()]);
+
+    expect(server.listRequests).toHaveLength(1);
+  });
+
   it("treats an empty selector like a missing one", async () => {
     const { server, factory } = setup();
     server.lists.push(list("10", []));
@@ -287,6 +326,47 @@ describe("SharedInformerFactory", () => {
     expect(server.listRequests).toHaveLength(1);
   });
 
+  it("reports nothing more to an informer stopped by its own listener while it catches up", async () => {
+    const { server, factory } = setup();
+    server.lists.push(list("10", [cm("a", "3"), cm("b", "7"), cm("c", "9")]));
+    const first = factory.informer(configMaps, { namespace: "default" });
+    await first.start();
+
+    const second = factory.informer(configMaps, { namespace: "default" });
+    const { log } = record(second);
+    second.on("add", (object) => {
+      if (object.metadata?.name === "b") {
+        second.stop();
+      }
+    });
+    void second.start();
+    await settle();
+
+    expect(log).toEqual([
+      ["add", "a"],
+      ["add", "b"],
+    ]);
+  });
+
+  it("does not join the watch for an informer stopped before it caught up", async () => {
+    const { server, factory } = setup();
+    server.lists.push(list("10", []));
+    const first = factory.informer(configMaps, { namespace: "default" });
+    await first.start();
+    const watch = await server.watch(0);
+
+    const second = factory.informer(configMaps, { namespace: "default" });
+    const { log } = record(second);
+    void second.start();
+    second.stop();
+    await settle();
+    watch.send(event("ADDED", cm("a", "11")));
+    await settle();
+
+    expect(log).toEqual([]);
+    expect(first.list()).toEqual([cm("a", "11")]);
+  });
+
   it("returns the same promise from start() while started", async () => {
     const { server, factory } = setup();
     server.lists.push(list("10", []));
@@ -310,12 +390,42 @@ describe("SharedInformerFactory", () => {
     const secondSynced = second.start();
     await settle();
     first.stop();
-    await expect(firstSynced).rejects.toMatchObject({ name: "AbortError" });
+    await expect(firstSynced).rejects.toMatchObject({
+      name: "AbortError",
+      message: "the informer was stopped",
+    });
 
     server.lists.push(list("10", [cm("a", "3")]));
     await secondSynced;
     expect(second.hasSynced).toBe(true);
     expect(log).toEqual([]);
+  });
+
+  it("gives no unhandled rejection to a caller that does not wait for start()", async () => {
+    // The unit tests run in Node; the library itself has no Node types.
+    const { process } = globalThis as unknown as {
+      process: {
+        on(event: "unhandledRejection", listener: (reason: unknown) => void): void;
+        off(event: "unhandledRejection", listener: (reason: unknown) => void): void;
+      };
+    };
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", listener);
+    try {
+      const { server, factory } = setup();
+      server.lists.push(new TypeError("Failed to fetch"));
+      const informer = factory.informer(configMaps, { namespace: "default" });
+
+      void informer.start();
+      await settle();
+      informer.stop();
+      await settle();
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
   });
 
   it("reports errors to every informer and keeps going", async () => {
@@ -350,6 +460,21 @@ describe("SharedInformerFactory", () => {
     expect(one.errors).toEqual([failure]);
     expect(two.errors).toEqual([]);
     expect(two.log).toEqual([["add", "a"]]);
+  });
+
+  it("does not report an error thrown by an error listener", async () => {
+    const { server, factory } = setup();
+    server.lists.push(new TypeError("Failed to fetch"), list("10", []));
+    const informer = factory.informer(configMaps, { namespace: "default" });
+    informer.on("error", () => {
+      throw new Error("listener failed");
+    });
+    const { errors } = record(informer);
+
+    await informer.start();
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(TypeError);
   });
 
   it("stops listeners that were removed", async () => {
