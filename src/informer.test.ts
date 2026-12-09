@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { fakePage } from "./fake-page.ts";
 import { fakeServer } from "./fake-server.ts";
 import { createClient, defineResource, type Informer, type InformerOptions } from "./index.ts";
@@ -447,5 +447,167 @@ describe("Informer", () => {
 
     expect(server.listRequests[0]?.url.pathname).toBe("/api/v1/nodes");
     expect(informer.get("node-1")).toEqual({ metadata: { name: "node-1" } });
+  });
+
+  it("asks for a random whole number of seconds between 300 and 600 as the watch timeout", async () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.123);
+    onTestFinished(() => random.mockRestore());
+    const { server, informer } = setup();
+    server.lists.push(list("10", []));
+    await informer.start();
+
+    const watch = await server.watch(0);
+    expect(watch.url.searchParams.get("timeoutSeconds")).toBe("337");
+  });
+
+  it("lists again without waiting when a watch that delivered events expires", async () => {
+    vi.useFakeTimers();
+    const { server, informer, errors } = setup();
+    server.lists.push(list("10", []), list("20", []));
+    await informer.start();
+    (await server.watch(0)).send({ type: "ADDED", object: cm("a", "11") }, expired);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(server.listRequests).toHaveLength(2);
+    expect(errors).toEqual([]);
+  });
+
+  it("waits the shortest delay again once a watch has delivered events", async () => {
+    vi.useFakeTimers();
+    const { server, informer, errors } = setup();
+    server.lists.push(
+      new TypeError("Failed to fetch"),
+      new TypeError("Failed to fetch"),
+      list("10", []),
+      list("20", []),
+    );
+    const started = informer.start();
+    await vi.advanceTimersByTimeAsync(300);
+    await started;
+    expect(server.listRequests).toHaveLength(3);
+
+    (await server.watch(0)).send({ type: "ADDED", object: cm("a", "11") });
+    await vi.advanceTimersByTimeAsync(0);
+    (await server.watch(0)).send({
+      type: "ERROR",
+      object: { kind: "Status", code: 401, reason: "Unauthorized" },
+    });
+    // Without the reset, the delay would have grown to 400 ms.
+    await vi.advanceTimersByTimeAsync(99);
+    expect(server.listRequests).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(server.listRequests).toHaveLength(4);
+    expect(errors).toEqual([
+      expect.any(TypeError),
+      expect.any(TypeError),
+      expect.objectContaining({ status: 401 }),
+    ]);
+  });
+
+  it("reports no error when stopped while the watch is open", async () => {
+    const { server, informer, errors } = setup();
+    server.lists.push(list("10", []));
+    await informer.start();
+    const watch = await server.watch(0);
+
+    informer.stop();
+    await settle();
+    expect(watch.signal.aborted).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it("rejects the start promise with a message that says the informer was stopped", async () => {
+    vi.useFakeTimers();
+    const { server, informer } = setup();
+    server.lists.push(new TypeError("Failed to fetch"));
+    const started = informer.start().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+
+    informer.stop();
+    expect(await started).toMatchObject({
+      name: "AbortError",
+      message: "the informer was stopped",
+    });
+  });
+
+  it("gives no unhandled rejection to a caller that does not wait for start()", async () => {
+    // The unit tests run in Node; the library itself has no Node types.
+    const { process } = globalThis as unknown as {
+      process: {
+        on(event: "unhandledRejection", listener: (reason: unknown) => void): void;
+        off(event: "unhandledRejection", listener: (reason: unknown) => void): void;
+      };
+    };
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", listener);
+    try {
+      vi.useFakeTimers();
+      const { server, informer } = setup();
+      server.lists.push(new TypeError("Failed to fetch"));
+
+      void informer.start();
+      // The informer now waits 100 ms before it lists again.
+      await vi.advanceTimersByTimeAsync(0);
+      informer.stop();
+      vi.useRealTimers();
+      await settle();
+      expect(server.listRequests).toHaveLength(1);
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
+  });
+
+  it("accepts a list without metadata and then watches without a version", async () => {
+    const { server, informer, errors } = setup();
+    server.lists.push(new Response(JSON.stringify({ items: [cm("a", "3")] })));
+    await informer.start();
+
+    expect(informer.list()).toEqual([cm("a", "3")]);
+    expect(errors).toEqual([]);
+    const watch = await server.watch(0);
+    expect(watch.url.searchParams.has("resourceVersion")).toBe(false);
+  });
+
+  it("leaves out objects without a name, from a list and from the watch", async () => {
+    const { server, informer, log, errors } = setup();
+    server.lists.push(
+      new Response(
+        JSON.stringify({
+          metadata: { resourceVersion: "10" },
+          items: [{}, { metadata: { namespace: "default" } }, cm("a", "3")],
+        }),
+      ),
+    );
+    await informer.start();
+    (await server.watch(0)).send(
+      { type: "ADDED", object: {} },
+      { type: "ADDED", object: { metadata: { namespace: "default", resourceVersion: "11" } } },
+      { type: "ADDED", object: cm("b", "12") },
+    );
+    await settle();
+
+    expect(log).toEqual([
+      ["add", "a"],
+      ["add", "b"],
+    ]);
+    expect(informer.list()).toEqual([cm("a", "3"), cm("b", "12")]);
+    expect(errors).toEqual([]);
+  });
+
+  it("ignores a bookmark even when it carries the name of an object", async () => {
+    const { server, informer, log } = setup();
+    server.lists.push(list("10", [cm("a", "3")]));
+    await informer.start();
+    (await server.watch(0)).send(
+      { type: "BOOKMARK", object: cm("a", "11") },
+      { type: "BOOKMARK", object: cm("b", "12") },
+    );
+    await settle();
+
+    expect(log).toEqual([["add", "a"]]);
+    expect(informer.list()).toEqual([cm("a", "3")]);
   });
 });
