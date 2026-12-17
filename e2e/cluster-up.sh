@@ -39,6 +39,12 @@ if ! kind get clusters | grep -qx "${name}"; then
     echo "Could not point the mount of the CA in kind-config.yaml at ${oidc}/ca.crt." >&2
     exit 1
   fi
+  # Under e2e-vm (scripts/e2e-shared.sh), Docker and so the node are in a VM,
+  # and the mount is made from the VM's files: without the CA there, at the
+  # same path, Docker would mount an empty directory in its place.
+  if [ -n "${E2E_VM_SSH_HOST:-}" ]; then
+    ssh -o BatchMode=yes "${E2E_VM_SSH_HOST}" "sudo install -D -m 0644 /dev/stdin $(printf '%q' "${oidc}/ca.crt")" <"${oidc}/ca.crt"
+  fi
   kind create cluster --config "${oidc}/kind-config.yaml" --wait 120s
 fi
 

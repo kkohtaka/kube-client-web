@@ -28,10 +28,13 @@
 # The e2e job needs Docker, kind and kubectl, and Chromium, Firefox and WebKit
 # with their system libraries; E2E_BROWSERS=chromium,firefox leaves out a
 # browser the machine cannot start, which then goes under "Not verified".
-# Without a Docker daemon it is skipped with a warning, and the summary says
-# so: put that under "Not verified". It runs on the kind cluster that
-# scripts/e2e-shared.sh keeps for every checkout of the machine, and holds its
-# lock, so runs on one machine take turns; see that script.
+# Where it runs is decided by e2e_mode in scripts/e2e-shared.sh. With a
+# Docker daemon here, it runs on the kind cluster that that script keeps for
+# every checkout of the machine, and holds its lock, so runs on one machine
+# take turns. Without one, it runs in a throwaway VM that e2e-vm makes for
+# this run, on a cluster made there; the VM forwards the same fixed ports, so
+# it holds the same lock. With neither, it is skipped with a warning,
+# and the summary says so: put that under "Not verified".
 set -euo pipefail
 
 self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
@@ -136,9 +139,12 @@ soft_step size .github/scripts/pr-size.sh "$base" HEAD
 step untested-lines.test .github/scripts/untested-lines.test.sh
 step untested-lines .github/scripts/untested-lines.sh "$base" HEAD
 
-if [ "$e2e" = auto ] && ! docker info >/dev/null 2>&1; then
+if [ "$e2e" = auto ]; then
+  e2e=$(e2e_mode)
+fi
+if [ "$e2e" = none ]; then
   echo
-  echo "warning: no Docker daemon this user can reach; skipping the e2e job." >&2
+  echo "warning: no Docker daemon this user can reach, and no e2e-vm; skipping the e2e job." >&2
   e2e=no
   skipped+=("e2e (no Docker)")
 elif [ "$e2e" = no ]; then
@@ -160,9 +166,18 @@ if [ "$e2e" != no ]; then
     skipped+=("browsers other than ${browsers[*]} (E2E_BROWSERS)")
   fi
 
-  e2e_lock
-  trap e2e_restore EXIT
-  step e2e:prepare e2e_prepare
+  case "$e2e" in
+  local)
+    e2e_lock
+    trap e2e_restore EXIT
+    step e2e:prepare e2e_prepare
+    ;;
+  vm)
+    e2e_lock
+    trap e2e_vm_down EXIT
+    step e2e:vm e2e_vm_up
+    ;;
+  esac
   step e2e:up pnpm e2e:up
   step test:e2e pnpm test:e2e
   step test:oidc pnpm test:oidc

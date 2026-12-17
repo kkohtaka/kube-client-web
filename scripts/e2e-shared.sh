@@ -23,6 +23,13 @@
 # If this user reaches Docker only through the docker group, which the session
 # has not taken up yet, it runs itself again under `sg docker`.
 #
+# Without a Docker daemon here, it runs itself again in a throwaway VM of its
+# own, made by e2e-vm (see e2e_mode), which makes a new cluster there. Given
+# no command it stops: the VM would be gone once it returned. The VM forwards
+# the same fixed ports, so it still takes the lock, and runs take turns.
+# Inside such a VM, which `e2e-vm run kube-client-web -- ...` also gives,
+# nothing is shared, so it makes no repairs.
+#
 # Sourced, it only defines the functions, for scripts/ci-local.sh.
 set -euo pipefail
 
@@ -69,6 +76,61 @@ e2e_lock() {
       echo "Took ${lock}." >&2
     fi
   done
+}
+
+# Prints where the e2e tests run:
+#   in-vm   in a VM of e2e-vm already: its env file is sourced (E2E_VM_RUN)
+#   local   on this machine's Docker daemon
+#   vm      in a VM that e2e_vm_up makes for the run: KUBE_CLIENT_WEB_E2E_VM
+#           names e2e-vm, or there is no Docker daemon here and e2e-vm is on
+#           the PATH
+#   none    nowhere
+# e2e-vm is not part of this repository and runs only where its cluster is;
+# without it nothing changes.
+e2e_mode() {
+  if [ -n "${E2E_VM_RUN:-}" ]; then
+    echo in-vm
+  elif [ -n "${KUBE_CLIENT_WEB_E2E_VM:-}" ]; then
+    echo vm
+  elif docker info >/dev/null 2>&1; then
+    echo local
+  elif command -v e2e-vm >/dev/null; then
+    echo vm
+  else
+    echo none
+  fi
+}
+
+# The e2e-vm command, or a failure that says what is missing.
+e2e_vm_command() {
+  local cmd="${KUBE_CLIENT_WEB_E2E_VM:-e2e-vm}"
+  if ! command -v "${cmd}" >/dev/null; then
+    echo "e2e-vm not found: KUBE_CLIENT_WEB_E2E_VM=${cmd} is not a command." >&2
+    return 1
+  fi
+  command -v "${cmd}"
+}
+
+# Makes a VM for this run and takes up its environment in this shell:
+# DOCKER_HOST, a KUBECONFIG of the run's own, and the ports 6443 and 5556
+# forwarded to 127.0.0.1, which is why the caller holds e2e_lock.
+# This shell owns the VM; e2e_vm_down ends it, and e2e-vm deletes it later if
+# this shell dies first.
+e2e_vm_up() {
+  local cmd env
+  cmd="$(e2e_vm_command)" || return 1
+  env="$("${cmd}" up kube-client-web --checkout . --owner-pid $$)" || return 1
+  # shellcheck source=/dev/null
+  . "${env}"
+  e2e_vm_own="${E2E_VM_RUN}"
+}
+
+e2e_vm_down() {
+  if [ -n "${e2e_vm_own:-}" ]; then
+    "$(e2e_vm_command)" down "${e2e_vm_own}" ||
+      echo "warning: could not delete the VM ${e2e_vm_own}; e2e-vm gc deletes it later." >&2
+    e2e_vm_own=
+  fi
 }
 
 e2e_cluster_exists() {
@@ -131,10 +193,33 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
   e2e_with_docker_group "${self}" "$@"
   cd "$(git rev-parse --show-toplevel)"
-  e2e_lock
-  trap e2e_restore EXIT
-  e2e_prepare
-  ./e2e/cluster-up.sh
+  case "$(e2e_mode)" in
+  in-vm)
+    ./e2e/cluster-up.sh
+    ;;
+  vm)
+    if [ $# -eq 0 ]; then
+      echo "No Docker daemon here, so the cluster would be made in a VM that is gone" >&2
+      echo "once this returns. Give the command to run: pnpm e2e:shared pnpm test:e2e" >&2
+      exit 2
+    fi
+    e2e_vm="$(e2e_vm_command)" || exit 1
+    # The lock stays held across exec, by e2e-vm and the run inside the VM.
+    e2e_lock
+    exec "${e2e_vm}" run kube-client-web --checkout . -- "${self}" "$@"
+    ;;
+  none)
+    echo "No Docker daemon this user can reach, and no e2e-vm on the PATH or in" >&2
+    echo "KUBE_CLIENT_WEB_E2E_VM to make a VM with one." >&2
+    exit 1
+    ;;
+  local)
+    e2e_lock
+    trap e2e_restore EXIT
+    e2e_prepare
+    ./e2e/cluster-up.sh
+    ;;
+  esac
   if [ $# -gt 0 ]; then
     "$@"
   fi
