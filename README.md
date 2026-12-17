@@ -547,6 +547,15 @@ out a browser that cannot start on the machine.
 pnpm e2e:shared pnpm test:e2e
 ```
 
+On a machine without a Docker daemon, both run the e2e tests in a throwaway
+VM made for the run by `e2e-vm`, a tool outside this repository that runs
+Docker in a KubeVirt VM: they look for it on the `PATH`, or in
+`KUBE_CLIENT_WEB_E2E_VM`, which also makes them use it when Docker is there.
+The VM gets a cluster of its own and a kubeconfig of its own, so nothing
+needs repairing afterwards; it forwards the ports 6443 and 5556 to
+127.0.0.1, so runs on one machine still take turns under the lock. Without
+Docker or `e2e-vm`, `pnpm ci:local` skips the e2e job and says so.
+
 Playwright's browsers never put a page in the background, so a few tests
 run in a real Firefox instead, driven from Node through geckodriver
 (`e2e/real/`). They take Firefox and geckodriver from the machine:
