@@ -61,6 +61,56 @@ finding of other kinds and lists them for the person who merges instead; it
 still settles open threads, which stay open until it or the owner settles
 them. A thread the owner resolves is a decision that it does not reopen.
 
+### What the agent of the workflow answers
+
+The agent reads the pull request with `gh pr view` and `gh pr diff`. Most
+changes here are written by an agent and merged by one person, who relies on
+the review to say what is wrong or unproven. README.md describes what the
+package does for its users; treat it as the documented behaviour.
+
+1. Does the description follow the template (Problem, Change, Risk, Not
+   verified), and is it honest? Every claim under "Change" needs a test or an
+   entry under "Not verified". "Risk" names every path that CLAUDE.md lists
+   for a full read and a security review.
+2. Does the change do what README.md documents, and does README.md still
+   describe it? A change of documented behaviour that README.md does not
+   follow is a finding.
+3. Does a fix come with a test that would fail without it? Read the changed
+   tests before the code: assertions that are weaker than before, tests that
+   would pass without the change, removed or skipped tests, each without a
+   reason in the description.
+4. The points under "Look at" above: the public API and its changeset,
+   tokens, timers and reconnecting, changed lines no unit test runs, anything
+   that makes CI check less, workflows.
+5. Does the pull request keep to one purpose and to the rules of CLAUDE.md
+   under "Pull requests"?
+
+On code that did not change since the round before, it raises a new finding
+only for these kinds: a claim under "Change" in the description that the
+code contradicts, or that has neither a test that reaches it nor an entry
+under "Not verified"; a token, a redirect or `state` handled as "Tokens"
+above warns; something that makes CI check less. From round 4 on it raises
+no new finding of any other kind, also on changed code, and puts what it
+would have raised into "human" for the person who merges.
+
+It gets the results of the other checks on the head commit: "check" and
+"e2e" (CI), "size" (Pull request size) and "untested-lines" (Untested lines).
+"untested-lines" passes even when it lists lines; "Changed lines no unit test
+runs" above says what to do about those.
+
+Its result:
+
+- "evidence": "holds" when what the description claims is shown by tests or
+  listed under "Not verified", "has_gaps" when some of it is not, and
+  "does_not_hold" when the change does not do what it claims or breaks
+  documented behaviour.
+- "requirements": always empty. This repository has no specifications.
+- A finding says what would go wrong and what would make it right. A finding
+  about the description goes on the line closest to it in the code.
+- "human": in plain words, changes to the public API, to the paths that
+  CLAUDE.md lists for a full read, the state of the checks, and anything it
+  could not judge.
+
 It reads this file and CLAUDE.md as they are on the base branch, so a pull
 request that changes them is reviewed by the rules it replaces. A pull
 request that changes the `Review` workflow itself is not reviewed by it, and
