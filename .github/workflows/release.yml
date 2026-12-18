@@ -93,8 +93,14 @@ jobs:
     needs: pack
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The tag is pushed with the release deploy key. The tag ruleset lets only
+    # the owner and deploy keys create a v* tag, and this key is the only
+    # deploy key of the repository, so an agent cannot create a release tag.
+    # The key is a secret of this environment, which only the main branch can
+    # use, so no pull request can read it.
+    environment: release
     permissions:
-      contents: write # create the tag and the GitHub release
+      contents: write # create the GitHub release
       id-token: write # npm trusted publishing; granted to this job only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,7 +112,33 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
-      - uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+      - id: publish
+        uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
-          create-github-releases: true
+          # Changesets would create the tag through the API with the job's
+          # token, which the tag ruleset refuses. The next step creates it.
+          create-github-releases: false
+          push-git-tags: false
+      - name: Tag the version and create the GitHub release
+        if: steps.publish.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          PUBLISHED: ${{ steps.publish.outputs.published-packages }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r '.[] | select(.name == "kube-client-web") | .version' <<< "${PUBLISHED}")
+          tag="v${version}"
+          key="${RUNNER_TEMP}/release-deploy-key"
+          install -m 600 /dev/null "${key}"
+          printf '%s\n' "${DEPLOY_KEY}" > "${key}"
+          curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "${RUNNER_TEMP}/known_hosts"
+          git tag "${tag}" "${GITHUB_SHA}"
+          GIT_SSH_COMMAND="ssh -i ${key} -o IdentitiesOnly=yes -o UserKnownHostsFile=${RUNNER_TEMP}/known_hosts -o StrictHostKeyChecking=yes" \
+            git push "git@github.com:${GITHUB_REPOSITORY}.git" "refs/tags/${tag}"
+          rm -f "${key}"
+          # The notes are the section of this version in CHANGELOG.md, as
+          # Changesets wrote them.
+          awk -v heading="## ${version}" '$0 == heading { found = 1; next } /^## / && found { exit } found' CHANGELOG.md > "${RUNNER_TEMP}/notes.md"
+          gh release create "${tag}" --verify-tag --title "${tag}" --notes-file "${RUNNER_TEMP}/notes.md"
