@@ -52,6 +52,28 @@ pull request:
 - `.devcontainer/**`
 - `CLAUDE.md`, `REVIEW.md` and `.claude/**`: they change what the next agent does
 
+## Review on the pull request
+
+The `Review` workflow has an agent review every pull request, drafts
+included, against [REVIEW.md](REVIEW.md). Each finding is a review thread,
+and the commit status "Review result" fails while a finding waits for the
+author. It is not required for merging yet; follow it all the same, so that
+the owner can judge it.
+
+After every push, wait for the checks and for "Review result" of the new head
+commit. Then answer every thread that waits for you, in the thread, as the
+author, starting with one of:
+
+- "Fixed in `<commit>`." and what changed;
+- "Not changed." and why the finding is wrong;
+- "For the owner:" and the question the owner has to decide, with the options.
+
+Do not resolve threads: the review resolves them on its next run, and the
+owner settles the rest. An answer without a push starts a run of its own. Keep
+the description accurate, and do not add a log of the review rounds to it.
+When nothing waits for you any more, report once what waits for the owner, and
+stop.
+
 ## Pull requests
 
 - One purpose each. Test infrastructure and a change of behaviour go in
