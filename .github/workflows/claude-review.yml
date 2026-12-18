@@ -45,7 +45,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # kkohtaka/spec-review at main.
+  # kkohtaka/spec-review v0.1.0. Pin the commit of a release tag.
   REVIEW_TOOL_REPOSITORY: kkohtaka/spec-review
   REVIEW_TOOL_COMMIT: da18a08cfa8923739471ba88513575bddfc0a6fd
 
