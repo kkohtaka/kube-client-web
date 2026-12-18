@@ -1,3 +1,8 @@
+<!--
+Answers to the review go into its threads, not into this description. Keep
+the description accurate as the pull request changes.
+-->
+
 ## Problem
 
 <!-- What is wrong or missing, and how it was seen. -->

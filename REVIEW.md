@@ -45,3 +45,23 @@ is wrong or unproven; do not approve. Merging is a person's decision.
 Report each finding once, with the file and line and what would go wrong.
 After a fix, review only what changed. Stop after three rounds and leave what
 is still open to the person who merges.
+
+## On the pull request
+
+The `Review` workflow runs this review on every pull request and writes each
+finding as a review thread. A round is a head commit that it judges. On every
+run it first settles its open threads: it resolves a thread that the head
+commit fixes or that the author's answer refutes, and leaves the others open
+for the author or, after "For the owner:", for the owner. Then it reviews what
+changed since the commit it judged last. On unchanged code it raises a new
+finding only for a claim under "Change" that the code contradicts or that has
+neither a test nor an entry under "Not verified", for tokens as above, or for
+something that makes CI check less. From the fourth round on it raises no new
+finding of other kinds and lists them for the person who merges instead; it
+still settles open threads, which stay open until it or the owner settles
+them. A thread the owner resolves is a decision that it does not reopen.
+
+It reads this file and CLAUDE.md as they are on the base branch, so a pull
+request that changes them is reviewed by the rules it replaces. A pull
+request that changes the `Review` workflow itself is not reviewed by it, and
+the person who merges reads it in full.
