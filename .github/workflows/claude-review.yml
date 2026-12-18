@@ -8,10 +8,10 @@ name: Review
 #
 # The agent only judges: it returns a structured result. The tool that reads
 # the threads and writes the threads, the summary and the status is
-# hack/review of kkohtaka/kubernetesimal, built at the commit below, which is
-# part of what this workflow trusts. Its rules are in docs/adr/0005 of that
-# repository. To take a fix of the tool, change the commit here, in a pull
-# request that the owner reviews.
+# review of kkohtaka/spec-review, built at the commit below, which is part of
+# what this workflow trusts. Its rules are in docs/adr/0005 of
+# kkohtaka/kubernetesimal, where it came from. To take a fix of the tool,
+# change the commit here, in a pull request that the owner reviews.
 #
 # The agent runs in a job that can only read. A second job, which runs no
 # agent and nothing from the pull request, writes the result: resolving a
@@ -45,9 +45,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # kkohtaka/kubernetesimal at main.
-  REVIEW_TOOL_REPOSITORY: kkohtaka/kubernetesimal
-  REVIEW_TOOL_COMMIT: 667dee548c6181dad0ef3262a7a6245c4beef3be
+  # kkohtaka/spec-review at main.
+  REVIEW_TOOL_REPOSITORY: kkohtaka/spec-review
+  REVIEW_TOOL_COMMIT: da18a08cfa8923739471ba88513575bddfc0a6fd
 
 jobs:
   start:
@@ -139,7 +139,7 @@ jobs:
       - name: Build the review tool
         run: |
           set -euo pipefail
-          (cd review-tool && go build -o "${RUNNER_TEMP}/review" ./hack/review)
+          (cd review-tool && go build -o "${RUNNER_TEMP}/review" .)
           rm -rf review-tool
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -427,7 +427,7 @@ jobs:
       - name: Build the review tool
         run: |
           set -euo pipefail
-          (cd review-tool && go build -o "${RUNNER_TEMP}/review" ./hack/review)
+          (cd review-tool && go build -o "${RUNNER_TEMP}/review" .)
           rm -rf review-tool
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
