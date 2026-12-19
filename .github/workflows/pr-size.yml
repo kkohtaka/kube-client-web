@@ -35,6 +35,16 @@ jobs:
           # The merge base of the pull request has to be in the clone.
           fetch-depth: 0
           persist-credentials: false
+      # The branches in the clone need not hold the two commits. An edit of a
+      # pull request that is already merged runs this too; its branch is
+      # deleted by then, its head is kept only in refs/pull/<number>/head,
+      # which checkout does not fetch, and git diff fails on the unknown
+      # commit. Fetching both commits by their ids fixes that and changes
+      # nothing when they are already in the clone. It runs nothing.
+      - run: git fetch --no-tags --no-recurse-submodules origin "$BASE" "$HEAD"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
       - run: .github/scripts/pr-size.sh "$BASE" "$HEAD"
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
