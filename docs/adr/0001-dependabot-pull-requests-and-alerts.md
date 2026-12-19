@@ -1,6 +1,6 @@
 # 0001. Dependabot pull requests and alerts
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-19
 
 ## Context
@@ -223,11 +223,11 @@ rebases that pull request.
 - Each week brings a few more pull requests from Dependabot: the dev
   container features and the actions as before, up to three groups of npm
   updates, and one per major update outside a family.
-- The changes to apply after this record is accepted, by the owner,
-  because the agents may not: the `npm` entry below in
-  `.github/dependabot.yml`, Dependabot security updates turned on in the
-  repository's settings, and the four alerts dismissed with the comment
-  above.
+- Changes follow from this record, each in a step of its own. The `npm`
+  entry below goes into `.github/dependabot.yml` in a pull request, which
+  an agent can write. Turning on Dependabot security updates in the
+  repository's settings and dismissing the four alerts with the comment
+  above take the owner's rights, so the owner does them.
 
   ```yaml
   - package-ecosystem: npm
