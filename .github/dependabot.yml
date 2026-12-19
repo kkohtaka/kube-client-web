@@ -14,9 +14,11 @@ updates:
       interval: weekly
   # Packages in package.json and pnpm-lock.yaml, as docs/adr/0001 decides.
   # The first group that matches a package takes it. vitest, vite and
-  # playwright move together, and so do the StrykerJS packages. Every update
-  # of tsdown and TypeScript, which build dist, and each major update outside
-  # those two groups comes alone. @types/node follows .node-version.
+  # playwright move together, and so do the StrykerJS packages. A version
+  # update of tsdown or TypeScript, which build dist, and a major update
+  # outside those two groups come alone; security updates come in one group.
+  # @types/node follows .node-version, so its majors are ignored, for
+  # security updates too.
   - package-ecosystem: npm
     directory: /
     schedule:
