@@ -17,8 +17,7 @@ updates:
   # playwright move together, and so do the StrykerJS packages. A version
   # update of tsdown or TypeScript, which build dist, and a major update
   # outside those two groups come alone; security updates come in one group.
-  # @types/node follows .node-version, so its majors are ignored, for
-  # security updates too.
+  # @types/node follows .node-version, so its majors are ignored.
   - package-ecosystem: npm
     directory: /
     schedule:
