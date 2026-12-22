@@ -9,11 +9,13 @@ import {
 } from "../src/index.ts";
 
 /**
- * WebKit, at least as Playwright ships it for Linux, fails requests that the
- * API server does not authenticate with a network error instead of showing
- * the 401 or 403 answer. Other error answers arrive as usual. The API server
- * closes the connection after answering such a request, which is the likely
- * trigger.
+ * WebKit, as Playwright ships it for Linux, fails requests that the API server
+ * does not authenticate with a network error (`TypeError: Load failed`)
+ * instead of showing the 401 or 403 answer. Other error answers arrive as
+ * usual. The cause: over HTTP/2 the API server sends GOAWAY and closes the
+ * connection after such an answer, and WebKit then drops the answer; over
+ * HTTP/1.1 it shows it. e2e/unauthenticated.test.ts keeps that comparison.
+ * Safari, with Apple's network stack, has not been checked yet (#25).
  */
 export const hidesUnauthenticatedAnswers: boolean = server.browser === "webkit";
 

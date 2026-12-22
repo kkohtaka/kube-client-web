@@ -387,6 +387,16 @@ changes, a sleeping laptop and API server restarts.
 - **Many watches** are fine. The API server speaks HTTP/2, so they share one
   connection instead of running into the browser's limit of six per host. A
   proxy in front of the API server has to speak HTTP/2 to the browser as well.
+- **A request the API server does not authenticate** (no token, or one it
+  rejects) fails in WebKit with the browser's network error,
+  `TypeError: Load failed`, instead of an `ApiError` with status 401 or 403.
+  Over HTTP/2 the API server answers such a request and then sends `GOAWAY`
+  and closes the connection, a defence against floods of unauthenticated
+  requests; WebKit then drops the answer it has already received. Over
+  HTTP/1.1, through a proxy, WebKit shows the 401 or 403 like the other
+  browsers. This was seen in Playwright's WebKit build for Linux, which the
+  tests use; Safari, with Apple's network stack, has not been checked yet
+  ([#25](https://github.com/kkohtaka/kube-client-web/issues/25)).
 
 ### In a background tab
 
@@ -478,8 +488,9 @@ hand.
 One difference shows in WebKit, at least in the Linux build the tests use: a
 request the API server does not authenticate (no token, or one it rejects)
 fails with the browser's network error instead of an `ApiError` with status
-401 or 403. An informer treats both the same way: it reports the error, keeps
-trying, and carries on once the token function returns a valid token.
+401 or 403 (see [Connections that fail](#connections-that-fail) for why). An
+informer treats both the same way: it reports the error, keeps trying, and
+carries on once the token function returns a valid token.
 
 ## Cluster requirements
 
