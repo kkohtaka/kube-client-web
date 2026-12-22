@@ -394,7 +394,9 @@ changes, a sleeping laptop and API server restarts.
   and closes the connection, a defence against floods of unauthenticated
   requests; WebKit then drops the answer it has already received. Over
   HTTP/1.1, through a proxy, WebKit shows the 401 or 403 like the other
-  browsers. This was seen in Playwright's WebKit build for Linux, which the
+  browsers, and so it does over HTTP/2 when that defence is turned off for a
+  test (`--feature-gates=UnauthenticatedHTTP2DOSMitigation=false`, not advice
+  for a cluster). This was seen in Playwright's WebKit build for Linux, which the
   tests use; Safari, with Apple's network stack, has not been checked yet
   ([#25](https://github.com/kkohtaka/kube-client-web/issues/25)).
 

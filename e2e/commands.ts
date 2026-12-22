@@ -87,6 +87,7 @@ const listOverHttp2: BrowserCommand<[apiServer: string, token: string | undefine
   });
   // Reported through the request below, or not wanted after it.
   session.on("error", () => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const status = await new Promise<number>((resolve, reject) => {
       const stream = session.request({
@@ -102,9 +103,10 @@ const listOverHttp2: BrowserCommand<[apiServer: string, token: string | undefine
       stream.resume();
       stream.end();
     });
-    await Promise.race([goneAway, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+    await Promise.race([goneAway, new Promise((resolve) => (timer = setTimeout(resolve, 2_000)))]);
     return { protocol: session.alpnProtocol, status, goaway };
   } finally {
+    clearTimeout(timer);
     session.destroy();
   }
 };

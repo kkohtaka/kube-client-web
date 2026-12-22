@@ -67,6 +67,8 @@ export async function startHttp1Proxy(apiServer: string): Promise<Http1Proxy> {
       },
     );
     forwarded.on("error", (error) => outgoing.destroy(error));
+    // A request the browser gave up on ends upstream too.
+    outgoing.on("close", () => forwarded.destroy());
     incoming.pipe(forwarded);
   });
   await new Promise<void>((resolve, reject) => {
