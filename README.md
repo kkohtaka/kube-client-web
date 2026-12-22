@@ -451,6 +451,17 @@ A page that acts on changes while it is hidden, for example to show a
 notification, cannot count on hearing of them before the user returns: in
 Safari it does not, and elsewhere only until the browser freezes the page.
 
+When the machine goes to sleep, browsers treat an open watch differently. On
+Linux, in the tests described under [Browser support](#browser-support),
+where the API server slept for twenty seconds along with the browser:
+Chromium fails the watch as the machine goes to sleep, so the informer
+reports an `error` at once and has a new watch the moment the machine runs
+again. Firefox keeps the watch through the sleep, and a change made after
+waking arrives over it; about six seconds after waking Firefox fails it
+itself, and the informer reports one `error` and replaces the watch at once.
+Chrome on macOS fails the watch as Chromium does on Linux; Firefox and
+Safari on macOS have not been checked.
+
 ## Browser support
 
 The end-to-end tests run in Chromium, Firefox and WebKit, including an API
@@ -481,9 +492,21 @@ through `chrome://discards` and after the machine had slept; there Chrome
 fails the open watches itself when the machine goes to sleep, so the informer
 knows at once.
 
-Not checked anywhere: sleep in Firefox and Safari, a page the browser
-discarded, phones, and pauses so long that the version a watch had reached is
-gone. The demo reaches the API server through a development server over
+Sleep and wake on Linux are covered by tests in Chromium and Firefox, but
+not in CI: `e2e/sleep/run.sh` needs a machine that can make throwaway VMs
+for it. The browser, the cluster and the tests run in the VM, which the
+kernel's suspend test mode puts to sleep: the browser is told the machine
+goes to sleep, every process is frozen and the network card is suspended,
+and the kernel wakes up by itself. Unlike after a real sleep, both of the
+page's clocks keep counting and the page is not hidden. The API server is in
+the VM and sleeps too, so nothing changes during the sleep and the server
+does not end the watch meanwhile; a cluster that runs on while the browser
+sleeps, and a sleep longer than the ID token lasts, are not covered there
+yet.
+
+Not checked anywhere: sleep in Safari and in Firefox on macOS, a page the
+browser discarded, phones, and pauses so long that the version a watch had
+reached is gone. The demo reaches the API server through a development server over
 HTTP/1.1; a page that talks to the API server directly was not checked by
 hand.
 
