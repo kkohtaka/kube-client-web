@@ -119,6 +119,22 @@ export default defineConfig({
           hookTimeout: 60_000,
         },
       },
+      // Put the machine they run on to sleep, so they are there only inside
+      // the VM that e2e/sleep/run.sh makes for them.
+      ...(process.env.E2E_SLEEP_GUEST === "1"
+        ? [
+            {
+              test: {
+                name: "sleep",
+                include: ["e2e/sleep/*.test.ts"],
+                environment: "node",
+                // A test sleeps for 20 s, and the clocks count on meanwhile.
+                testTimeout: 180_000,
+                hookTimeout: 60_000,
+              },
+            },
+          ]
+        : []),
       // Tests that break the cluster on purpose. They would disturb the other
       // tests and each other, so each browser gets a project of its own and
       // the test:e2e:faults script (e2e/faults/run.sh) runs them one after the
