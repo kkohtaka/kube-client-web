@@ -1,13 +1,15 @@
 import type { TestProject } from "vitest/node";
+import { startHttp1Proxy } from "./http1-proxy.ts";
 import { kubectl, serviceAccount } from "./kubectl.ts";
 
 /**
  * Runs in Node before the browser tests. Reads the API server address from the
  * kubeconfig and mints a short-lived token for the test ServiceAccount, then
  * hands both to the tests, with the name of an image for pods that write a
- * log.
+ * log and the address of a proxy that speaks only HTTP/1.1 to the browser.
+ * Returns what stops the proxy again.
  */
-export default async function setup(project: TestProject): Promise<void> {
+export default async function setup(project: TestProject): Promise<() => Promise<void>> {
   const apiServer = await kubectl(
     "config",
     "view",
@@ -34,11 +36,16 @@ export default async function setup(project: TestProject): Promise<void> {
   project.provide("shellImage", shellImage);
   project.provide("apiServer", apiServer);
   project.provide("token", token);
+  const proxy = await startHttp1Proxy(apiServer);
+  project.provide("apiServerOverHttp1", proxy.url);
+  return () => proxy.close();
 }
 
 declare module "vitest" {
   export interface ProvidedContext {
     apiServer: string;
+    /** The API server through a proxy that speaks only HTTP/1.1 to the browser. */
+    apiServerOverHttp1: string;
     shellImage: string;
     token: string;
   }

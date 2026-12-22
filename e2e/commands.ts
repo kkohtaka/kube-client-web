@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { connect } from "node:http2";
 import type { BrowserCommand } from "vitest/node";
 import { createConfigMap, kubectl, onControlPlane, serviceAccount } from "./kubectl.ts";
 
@@ -55,6 +56,59 @@ const restartApiServer: BrowserCommand<[]> = async (): Promise<void> => {
   }
 };
 
+/** What the API server did with one request over HTTP/2, seen from Node. */
+export interface Http2Answer {
+  /** The protocol agreed on with ALPN. */
+  protocol: string | false | undefined;
+  status: number;
+  /** Whether the server sent GOAWAY within two seconds of the answer. */
+  goaway: boolean;
+}
+
+/**
+ * Lists pods once over HTTP/2, without a browser, and reports whether the API
+ * server closed the connection with GOAWAY after answering: the cause of the
+ * network error that WebKit reports instead of a 401 or 403
+ * (`hidesUnauthenticatedAnswers`).
+ */
+const listOverHttp2: BrowserCommand<[apiServer: string, token: string | undefined]> = async (
+  _context,
+  apiServer,
+  token,
+): Promise<Http2Answer> => {
+  // kind's API server certificate is signed by a cluster-local CA.
+  const session = connect(apiServer, { rejectUnauthorized: false });
+  let goaway = false;
+  const goneAway = new Promise<void>((resolve) => {
+    session.on("goaway", () => {
+      goaway = true;
+      resolve();
+    });
+  });
+  // Reported through the request below, or not wanted after it.
+  session.on("error", () => undefined);
+  try {
+    const status = await new Promise<number>((resolve, reject) => {
+      const stream = session.request({
+        ":path": "/api/v1/namespaces/kube-system/pods?limit=1",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      });
+      let status = 0;
+      stream.on("response", (headers) => {
+        status = Number(headers[":status"]);
+      });
+      stream.on("error", reject);
+      stream.on("close", () => (status ? resolve(status) : reject(new Error("no answer"))));
+      stream.resume();
+      stream.end();
+    });
+    await Promise.race([goneAway, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+    return { protocol: session.alpnProtocol, status, goaway };
+  } finally {
+    session.destroy();
+  }
+};
+
 /** A ConfigMap for `createConfigMapsLater` to create. */
 export interface LaterConfigMap {
   /** When to create it, in milliseconds from now. */
@@ -99,6 +153,7 @@ export const commands: Record<string, BrowserCommand<never[]>> = {
   createRevocableToken,
   revokeToken,
   restartApiServer,
+  listOverHttp2,
   createConfigMapsLater,
   createdLater,
 };
@@ -108,6 +163,7 @@ declare module "vitest/browser" {
     createRevocableToken: () => Promise<RevocableToken>;
     revokeToken: (secret: string) => Promise<void>;
     restartApiServer: () => Promise<void>;
+    listOverHttp2: (apiServer: string, token: string | undefined) => Promise<Http2Answer>;
     createConfigMapsLater: (configMaps: LaterConfigMap[]) => Promise<string>;
     createdLater: (id: string) => Promise<void>;
   }
