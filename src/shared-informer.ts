@@ -166,6 +166,8 @@ interface Active<T extends KubeObject> {
   readonly reject: (reason: unknown) => void;
   /** Whether it has been told about the objects and hears the informer's events. */
   joined: boolean;
+  /** What it reported on `start()`, its state until it has joined. */
+  readonly connecting: InformerConnection;
 }
 
 /**
@@ -187,6 +189,8 @@ export class SharedInformer<T extends KubeObject> {
   /** The informer of the latest `start()`, kept after `stop()` for reading. */
   #informer: Informer<T> | undefined;
   #active: Active<T> | undefined;
+  /** What the last stop() reported, so that a listener can tell it from a later one. */
+  #stopped: InformerConnection = stoppedConnection;
 
   /** @internal */
   constructor(acquire: (stop: () => void) => Lease<T>) {
@@ -233,7 +237,11 @@ export class SharedInformer<T extends KubeObject> {
       if (this.#active === active) {
         lease.join(this.#emit);
         active.joined = true;
-        this.#emit("connection", lease.informer.connection);
+        const { connection } = lease.informer;
+        // Unless it is still what start() reported.
+        if (connection.state !== "connecting" || connection.error !== undefined) {
+          this.#emit("connection", connection);
+        }
       }
     });
 
@@ -244,8 +252,10 @@ export class SharedInformer<T extends KubeObject> {
     });
     // Callers that do not wait for the first list must not get an unhandled rejection.
     synced.catch(() => undefined);
-    const active: Active<T> = { lease, synced, reject, joined: false };
+    const connecting = Object.freeze({ ...startedConnection });
+    const active: Active<T> = { lease, synced, reject, joined: false, connecting };
     this.#active = active;
+    this.#emit("connection", connecting);
     return synced;
   }
 
@@ -263,9 +273,8 @@ export class SharedInformer<T extends KubeObject> {
     this.#active = undefined;
     active.lease.release();
     active.reject(new DOMException("the informer was stopped", "AbortError"));
-    if (active.joined) {
-      this.#emit("connection", stoppedConnection);
-    }
+    this.#stopped = Object.freeze({ ...stoppedConnection });
+    this.#emit("connection", this.#stopped);
   }
 
   /** Whether this informer is started and the local copy has been filled by a list. */
@@ -280,9 +289,9 @@ export class SharedInformer<T extends KubeObject> {
   get connection(): InformerConnection {
     const active = this.#active;
     if (!active) {
-      return stoppedConnection;
+      return this.#stopped;
     }
-    return active.joined ? active.lease.informer.connection : startedConnection;
+    return active.joined ? active.lease.informer.connection : active.connecting;
   }
 
   /** Looks an object up in the local copy. `namespace` is required for namespaced resources. */
