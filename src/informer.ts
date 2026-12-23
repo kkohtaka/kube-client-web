@@ -37,6 +37,34 @@ export interface InformerOptions {
   reconnectAfterHiddenMs?: number | undefined;
 }
 
+/**
+ * The state of an informer's watch connection, for a status display. Read it
+ * as `connection` and hear of each change as the `connection` event.
+ */
+export type InformerConnection =
+  /** The informer is not started. */
+  | { state: "stopped" }
+  /** Started, and no watch has opened yet: the first list or watch is under way. */
+  | { state: "connecting" }
+  /** A watch is open: changes arrive as they happen. */
+  | { state: "open" }
+  /**
+   * The watch that was open was lost and is being replaced; the informer
+   * connects again, and lists again if it has to. Reported again for every
+   * further attempt that fails before a watch opens.
+   */
+  | {
+      state: "reconnecting";
+      /**
+       * Why the last connection or attempt ended: what the `error` event
+       * reports, or for example an expired version, which the informer
+       * handles by listing again. `undefined` when the server ended the watch
+       * normally or the informer replaced it because the page came back into
+       * view.
+       */
+      error: unknown;
+    };
+
 export interface InformerEvents<T> {
   /** An object appeared: at the first list, or later. */
   add: (object: T) => void;
@@ -50,6 +78,8 @@ export interface InformerEvents<T> {
    * other listeners are reported here as well.
    */
   error: (error: unknown) => void;
+  /** The state of the watch connection changed; see {@link InformerConnection}. */
+  connection: (connection: InformerConnection) => void;
 }
 
 type Listeners<T> = { [E in keyof InformerEvents<T>]: Set<InformerEvents<T>[E]> };
@@ -58,7 +88,10 @@ interface Run {
   readonly abort: AbortController;
   readonly synced: Promise<void>;
   hasSynced: boolean;
+  connection: InformerConnection;
 }
+
+const stopped: InformerConnection = { state: "stopped" };
 
 /**
  * Keeps a local copy of a set of objects up to date and reports changes.
@@ -77,6 +110,7 @@ export class Informer<T extends KubeObject> {
     update: new Set(),
     delete: new Set(),
     error: new Set(),
+    connection: new Set(),
   };
   #store: Map<string, T> = new Map();
   #run: Run | undefined;
@@ -118,8 +152,9 @@ export class Informer<T extends KubeObject> {
     // Callers that do not wait for the first list must not get an unhandled rejection.
     synced.catch(() => undefined);
 
-    const run: Run = { abort, synced, hasSynced: false };
+    const run: Run = { abort, synced, hasSynced: false, connection: { state: "connecting" } };
     this.#run = run;
+    this.#emit("connection", run.connection);
     void this.#loop(run, resolve).then(() => reject(abort.signal.reason));
     return synced;
   }
@@ -132,12 +167,20 @@ export class Informer<T extends KubeObject> {
   stop(): void {
     const run = this.#run;
     this.#run = undefined;
-    run?.abort.abort(new DOMException("the informer was stopped", "AbortError"));
+    if (run) {
+      run.abort.abort(new DOMException("the informer was stopped", "AbortError"));
+      this.#emit("connection", stopped);
+    }
   }
 
   /** Whether the local copy has been filled by a list since the last `start()`. */
   get hasSynced(): boolean {
     return this.#run?.hasSynced ?? false;
+  }
+
+  /** The state of the watch connection. */
+  get connection(): InformerConnection {
+    return this.#run?.connection ?? stopped;
   }
 
   /** Looks an object up in the local copy. `namespace` is required for namespaced resources. */
@@ -177,7 +220,9 @@ export class Informer<T extends KubeObject> {
           backoff: this.#options.backoff,
           reconnectAfterHiddenMs,
           signal,
+          onOpen: () => this.#connect(run, { state: "open" }),
           onReconnect: ({ error }) => {
+            this.#lost(run, error);
             if (error !== undefined) {
               this.#emit("error", error);
             }
@@ -192,6 +237,7 @@ export class Informer<T extends KubeObject> {
         if (signal.aborted) {
           return;
         }
+        this.#lost(run, error);
         if (isGone(error)) {
           // Expected now and then: the version to resume from has expired, so
           // list again. Right away if the watch had been working.
@@ -208,6 +254,20 @@ export class Informer<T extends KubeObject> {
         // Either the informer was stopped, which ends the loop, or the page
         // is back in view, which is the moment to try again.
       }
+    }
+  }
+
+  /** Reports that the watch of the run was lost, if one had opened. */
+  #lost(run: Run, error: unknown): void {
+    if (run.connection.state !== "connecting") {
+      this.#connect(run, { state: "reconnecting", error });
+    }
+  }
+
+  #connect(run: Run, connection: InformerConnection): void {
+    if (this.#run === run) {
+      run.connection = connection;
+      this.#emit("connection", connection);
     }
   }
 

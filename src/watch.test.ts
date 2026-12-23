@@ -953,3 +953,36 @@ describe("a fetch implementation that does not react to being aborted", () => {
     await expect(settled(first)).rejects.toBe(reason);
   });
 });
+
+describe("onOpen of watchWithReconnect", () => {
+  const backoff = { initialDelayMs: 100, maxDelayMs: 400, jitter: 0 };
+
+  it("is called once for each connection the server answers, before its first event", async () => {
+    vi.useFakeTimers();
+    const { server, resource } = setup();
+    server.answers.push(status(503, "ServiceUnavailable"), new TypeError("Failed to fetch"));
+    const seen: string[] = [];
+    const events = resource.watchWithReconnect({
+      backoff,
+      onOpen: () => seen.push("open"),
+      onReconnect: ({ error }) => seen.push(`reconnect ${error === undefined ? "" : "error"}`),
+    });
+    const first = events.next();
+    await vi.advanceTimersByTimeAsync(299);
+    // Neither the refused request nor the failed one opened a connection.
+    expect(seen).toEqual(["reconnect error", "reconnect error"]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const third = await server.connection(2);
+    expect(seen).toEqual(["reconnect error", "reconnect error", "open"]);
+    third.send(added("a", "1"));
+    await first;
+    const second = events.next();
+    third.close();
+    await vi.advanceTimersByTimeAsync(0);
+    (await server.connection(3)).send(added("b", "2"));
+    await second;
+    expect(seen).toEqual(["reconnect error", "reconnect error", "open", "reconnect ", "open"]);
+    await events.return();
+  });
+});

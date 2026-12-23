@@ -65,6 +65,11 @@ describe("an informer", () => {
     cleanups.push(() => informer.stop());
     const errors: unknown[] = [];
     informer.on("error", (error) => errors.push(error));
+    const states: string[] = [];
+    informer.on("connection", (connection) => {
+      const failed = connection.state === "reconnecting" && connection.error !== undefined;
+      states.push(failed ? "lost" : connection.state);
+    });
     await informer.start();
 
     await resource.create({ metadata: { name: before, namespace, labels } });
@@ -80,6 +85,9 @@ describe("an informer", () => {
     );
     // The outage was reported, and nothing was lost over it.
     expect(errors.length).toBeGreaterThan(0);
+    // The watch was lost with an error, and a new one is open.
+    expect(states).toContain("lost");
+    await eventually(() => informer.connection.state === "open", "a watch open again");
     expect(
       informer
         .list()

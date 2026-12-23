@@ -68,6 +68,10 @@ informer.on("delete", (object) => {
 informer.on("error", (error) => {
   note({ at: Date.now(), type: "error", message: String(error) });
 });
+informer.on("connection", (connection) => {
+  const error = connection.state === "reconnecting" ? { error: String(connection.error) } : {};
+  note({ at: Date.now(), type: "connection", state: connection.state, ...error });
+});
 informer.start().then(
   () => note({ at: Date.now(), type: "synced" }),
   (error: unknown) => note({ at: Date.now(), type: "error", message: String(error) }),

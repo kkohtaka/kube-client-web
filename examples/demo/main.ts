@@ -535,25 +535,29 @@ function follow(): Followed {
     ["deployment", model.deployments],
     ["pod", model.pods],
   ] as const;
-  const live = () => all.every(([, informer]) => informer.hasSynced);
+  // The status follows the watch connections, not the errors: an error may
+  // come from a listener, and a lost watch is reported as one, but the
+  // informer is back once its next watch opens.
+  const showConnection = () => {
+    const states = all.map(([, informer]) => informer.connection);
+    if (states.some((c) => c.state === "reconnecting" && c.error !== undefined)) {
+      setStatus("error", "Reconnecting");
+    } else if (states.every((c) => c.state === "open")) {
+      setStatus("synced", "Live");
+    }
+  };
   for (const [noun, informer] of all) {
     const changed = (kind: string) => (object: KubeObject) => {
       const { namespace, name } = object.metadata ?? {};
       log(kind, `${noun} ${namespace ? `${namespace}/` : ""}${name}`);
-      // Every change means the informer is connected again.
-      if (live()) {
-        setStatus("synced", "Live");
-      }
       draw();
     };
     informer.on("add", changed("add"));
     informer.on("update", changed("update"));
     informer.on("delete", changed("delete"));
-    informer.on("error", (error) => {
-      // The informer keeps trying by itself; this only tells the user.
-      setStatus("error", "Reconnecting");
-      report(error);
-    });
+    informer.on("connection", showConnection);
+    // The informer keeps trying by itself; this only tells the user.
+    informer.on("error", report);
   }
 
   model.deployments.on("update", settle);
@@ -562,10 +566,7 @@ function follow(): Followed {
   });
 
   Promise.all(all.map(([, informer]) => informer.start())).then(
-    () => {
-      setStatus("synced", "Live");
-      draw();
-    },
+    () => draw(),
     () => undefined, // stopped before the first lists arrived
   );
   return model;
