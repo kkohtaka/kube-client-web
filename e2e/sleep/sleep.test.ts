@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { flushHeaders } from "../dev-proxy.ts";
 import { createConfigMap, kubectl, serviceAccount } from "../kubectl.ts";
 import { startFirefox } from "../real/firefox.ts";
 import type { Entry, PageRecord } from "../real/page/record.ts";
@@ -92,6 +93,7 @@ beforeAll(async () => {
           changeOrigin: true,
           rewrite: (path: string) => path.replace(/^\/k8s/, ""),
           headers: { Authorization: `Bearer ${token}` },
+          configure: flushHeaders,
         },
       },
     },

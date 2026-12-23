@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { flushHeaders } from "../dev-proxy.ts";
 import { createConfigMap, kubectl, serviceAccount } from "../kubectl.ts";
 import { type RealFirefox, startFirefox, type Tab } from "./firefox.ts";
 import type { Entry, PageRecord } from "./page/record.ts";
@@ -51,6 +52,7 @@ beforeAll(async () => {
           changeOrigin: true,
           rewrite: (path: string) => path.replace(/^\/k8s/, ""),
           headers: { Authorization: `Bearer ${token}` },
+          configure: flushHeaders,
         },
       },
     },
