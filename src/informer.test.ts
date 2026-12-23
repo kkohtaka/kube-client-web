@@ -360,7 +360,7 @@ describe("Informer", () => {
     server.lists.push(new TypeError("Failed to fetch"), list("10", []));
     expect(informer.connection).toEqual({ state: "stopped" });
     const started = informer.start();
-    expect(informer.connection).toEqual({ state: "connecting" });
+    expect(informer.connection).toEqual({ state: "connecting", error: undefined });
     // A list that fails before any watch opened leaves it connecting.
     await vi.advanceTimersByTimeAsync(100);
     await started;
@@ -388,7 +388,8 @@ describe("Informer", () => {
 
     expect(errors).toEqual([expect.any(TypeError), expect.any(TypeError)]);
     expect(states).toEqual([
-      { state: "connecting" },
+      { state: "connecting", error: undefined },
+      { state: "connecting", error: errors[0] },
       { state: "open" },
       { state: "reconnecting", error: errors[1] },
       { state: "open" },
@@ -413,7 +414,30 @@ describe("Informer", () => {
     await informer.start();
     first.fail(new TypeError("network error"));
     await settle();
-    expect(states).toEqual([{ state: "connecting" }, { state: "open" }]);
+    expect(states).toEqual([{ state: "connecting", error: undefined }, { state: "open" }]);
+  });
+
+  it("can be stopped and started again by a connection listener, which others then hear last", async () => {
+    const page = fakePage();
+    const { server, informer } = setup();
+    const heard: string[] = [];
+    let restarts = 1;
+    informer.on("connection", ({ state }) => {
+      if (state === "connecting" && restarts > 0) {
+        informer.stop();
+      } else if (state === "stopped" && restarts-- > 0) {
+        void informer.start();
+      }
+    });
+    informer.on("connection", ({ state }) => heard.push(state));
+    server.lists.push(list("10", []), list("10", []));
+    void informer.start();
+    await settle();
+    expect(heard).toEqual(["connecting", "open"]);
+    expect(informer.connection).toEqual({ state: "open" });
+    informer.stop();
+    await settle();
+    expect(page.listeners).toBe(0);
   });
 
   it("closes the connection and goes quiet when stopped", async () => {

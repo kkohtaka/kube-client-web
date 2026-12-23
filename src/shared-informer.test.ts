@@ -301,8 +301,10 @@ describe("SharedInformerFactory", () => {
     const watch = await server.watch(0);
     await settle();
     expect(first.connection).toEqual({ state: "open" });
-    // One that joins later hears the state it joins in.
-    await second.start();
+    // One that joins later hears the state it joins in, once it has the objects.
+    const started = second.start();
+    expect(second.connection).toEqual({ state: "connecting", error: undefined });
+    await started;
     await settle();
     second.stop();
     expect(second.connection).toEqual({ state: "stopped" });
@@ -310,8 +312,15 @@ describe("SharedInformerFactory", () => {
     watch.fail(error);
     await settle();
 
+    // Stopped before it joined, an informer reports nothing.
+    const third = factory.informer(configMaps, { namespace: "default" });
+    third.on("connection", (connection) => states[1]?.push(connection));
+    void third.start();
+    third.stop();
+    await settle();
+
     expect(states[0]).toEqual([
-      { state: "connecting" },
+      { state: "connecting", error: undefined },
       { state: "open" },
       { state: "reconnecting", error },
     ]);
