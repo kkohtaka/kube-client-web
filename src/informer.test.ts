@@ -417,6 +417,39 @@ describe("Informer", () => {
     expect(states).toEqual([{ state: "connecting", error: undefined }, { state: "open" }]);
   });
 
+  it("keeps the reason of the last failure when an attempt is replaced before it opens", async () => {
+    vi.useFakeTimers();
+    const page = fakePage();
+    const server = fakeServer();
+    let hold = false;
+    const informer = createClient({
+      baseUrl: "https://k8s.example.test",
+      // Once held, a watch request is never answered.
+      fetch: (input, init) =>
+        hold && String(input).includes("watch=true")
+          ? new Promise((_, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+            })
+          : server.fetch(input, init),
+    })
+      .resource(configMaps)
+      .informer({ namespace: "default", backoff, reconnectAfterHiddenMs: 0 });
+    running.push(informer);
+    const states: unknown[] = [];
+    informer.on("connection", (connection) => states.push(connection));
+    server.lists.push(list("10", []));
+    await informer.start();
+    const error = new TypeError("network error");
+    hold = true;
+    (await server.watch(0)).fail(error);
+    await vi.advanceTimersByTimeAsync(100);
+    page.hide();
+    page.show();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(informer.connection).toEqual({ state: "reconnecting", error });
+    expect(states.at(-1)).toEqual({ state: "reconnecting", error });
+  });
+
   it("can be stopped and started again by a connection listener, which others then hear last", async () => {
     const page = fakePage();
     const { server, informer } = setup();

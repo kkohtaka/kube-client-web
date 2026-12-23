@@ -127,6 +127,8 @@ export class Informer<T extends KubeObject> {
   };
   #store: Map<string, T> = new Map();
   #run: Run | undefined;
+  /** What the last stop() reported, so that a listener can tell it from a later one. */
+  #stopped: InformerConnection = stoppedConnection;
 
   constructor(resource: ResourceClient<T>, options: InformerOptions = {}) {
     this.#resource = resource;
@@ -185,7 +187,8 @@ export class Informer<T extends KubeObject> {
     this.#run = undefined;
     if (run) {
       run.abort.abort(new DOMException("the informer was stopped", "AbortError"));
-      this.#emit("connection", stoppedConnection);
+      this.#stopped = Object.freeze({ ...stoppedConnection });
+      this.#emit("connection", this.#stopped);
     }
   }
 
@@ -196,7 +199,7 @@ export class Informer<T extends KubeObject> {
 
   /** The state of the watch connection. */
   get connection(): InformerConnection {
-    return this.#run?.connection ?? stoppedConnection;
+    return this.#run?.connection ?? this.#stopped;
   }
 
   /** Looks an object up in the local copy. `namespace` is required for namespaced resources. */
@@ -275,8 +278,13 @@ export class Informer<T extends KubeObject> {
 
   /** Reports that a connection or attempt of the run ended. */
   #lost(run: Run, error: unknown): void {
-    const state = run.connection.state === "connecting" ? "connecting" : "reconnecting";
-    this.#connect(run, { state, error });
+    const { state } = run.connection;
+    // An attempt that was replaced before it opened leaves the reason of the
+    // one before it standing.
+    if (error === undefined && state !== "open") {
+      return;
+    }
+    this.#connect(run, { state: state === "connecting" ? "connecting" : "reconnecting", error });
   }
 
   #connect(run: Run, connection: InformerConnection): void {

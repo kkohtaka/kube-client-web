@@ -111,7 +111,7 @@ for await (const event of configMaps.watch({
 `watchWithReconnect` keeps going: when a connection closes or fails it connects
 again from the last version it saw, waiting longer after repeated failures.
 `onReconnect` is called each time a connection ended, and `onOpen` each time
-the server has answered a new one. It
+the server has answered a new one. What either throws ends the watch. It
 only ends by throwing, either because `signal` aborted or because the server
 gave an answer that retrying cannot change. The one to expect is 410 Gone: the
 version to resume from is too old, and the caller has to list again.
@@ -191,11 +191,15 @@ informer.connection; // the same, to read at any time
 
 - `connecting`: started, and no watch has opened yet. `connection.error`
   says why the last attempt failed, `undefined` before one has.
-- `open`: a watch is open, and changes arrive as they happen.
+- `open`: the server has answered a watch request, and changes arrive as
+  they happen. A server that cannot resume from the version asked for says
+  so right after, in the watch itself, and the state is `reconnecting` then.
 - `reconnecting`: the open watch was lost and is being replaced, by a new
   watch or a new list. `connection.error` says why; it is `undefined` when
   the server ended the watch normally, as it does every five to ten minutes,
-  or when the informer replaced it because the page came back into view.
+  or when the informer replaced it because the page came back into view. An
+  expired version (`isGone(connection.error)`) is routine too: the informer
+  lists again, and reports no `error` for it.
   Each further failed attempt reports `reconnecting` again with its own
   error, until a watch opens.
 - `stopped`: not started, or stopped.
@@ -240,8 +244,9 @@ Things to know:
   `sharedInformers()`, and apply to all its informers.
 - `informers.stop()` stops every informer of the factory.
 - `connection` is the state of the shared watch once the informer has been
-  told about the objects, `connecting` before that, and `stopped` when it is
-  not started. One that starts while the watch is open hears `open` then.
+  told about the objects, `connecting` from `start()` until then, and
+  `stopped` when it is not started. One that starts while the watch is open
+  hears `connecting`, then `open` with the objects.
 
 ### Logs
 

@@ -985,4 +985,20 @@ describe("onOpen of watchWithReconnect", () => {
     expect(seen).toEqual(["reconnect error", "reconnect error", "open", "reconnect ", "open"]);
     await events.return();
   });
+
+  it("ends the watch with what it throws, without reconnecting", async () => {
+    const { server, resource } = setup();
+    const bug = new Error("bug");
+    const onReconnect = vi.fn();
+    const events = resource.watchWithReconnect({
+      backoff,
+      onReconnect,
+      onOpen: () => {
+        throw bug;
+      },
+    });
+    await expect(settled(events.next())).rejects.toBe(bug);
+    expect(server.connections).toHaveLength(1);
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
 });

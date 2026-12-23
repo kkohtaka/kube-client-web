@@ -93,7 +93,11 @@ export class WatchTimeoutError extends Error {
   override readonly name: string = "WatchTimeoutError";
 }
 
-/** Runs one watch request and yields its events until the server ends it. */
+/**
+ * Runs one watch request and yields its events until the server ends it.
+ * `onOpen` is called once the server has answered; only
+ * {@link watchWithReconnect} uses it.
+ */
 export async function* watchOnce<T extends KubeObject>(
   client: KubeClient,
   path: string,
@@ -241,6 +245,17 @@ export async function* watchWithReconnect<T extends KubeObject>(
   const returns = pageReturns(reconnectAfterHiddenMs);
   const orReturned = (returned: AbortSignal): AbortSignal =>
     signal ? AbortSignal.any([signal, returned]) : returned;
+  // What onOpen throws ends the watch, as for onReconnect; it is no
+  // connection failure to retry.
+  let thrown: { error: unknown } | undefined;
+  const opened = (): void => {
+    try {
+      onOpen?.();
+    } catch (error) {
+      thrown = { error };
+      throw error;
+    }
+  };
 
   try {
     for (;;) {
@@ -253,7 +268,7 @@ export async function* watchWithReconnect<T extends KubeObject>(
           client,
           path,
           { ...watchOptions, resourceVersion, signal: orReturned(returned) },
-          onOpen,
+          opened,
         );
         for await (const event of events) {
           progressed = true;
@@ -264,6 +279,9 @@ export async function* watchWithReconnect<T extends KubeObject>(
       } catch (error) {
         if (signal?.aborted) {
           throw signal.reason;
+        }
+        if (thrown) {
+          throw thrown.error;
         }
         if (returned.aborted) {
           // The page is back in view. The connection may be fine, but there

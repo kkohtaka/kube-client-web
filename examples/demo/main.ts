@@ -2,6 +2,7 @@ import {
   createClient,
   createOidcAuth,
   defineResource,
+  isGone,
   type KubeObject,
   type ObjectMeta,
   type SharedInformer,
@@ -540,7 +541,8 @@ function follow(): Followed {
   // informer is back once its next watch opens.
   const showConnection = () => {
     const states = all.map(([, informer]) => informer.connection);
-    if (states.some((c) => "error" in c && c.error !== undefined)) {
+    // An expired version (410 Gone) is routine: the informer lists again.
+    if (states.some((c) => "error" in c && c.error !== undefined && !isGone(c.error))) {
       setStatus("error", "Reconnecting");
     } else if (states.every((c) => c.state === "open")) {
       setStatus("synced", "Live");

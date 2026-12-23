@@ -312,7 +312,7 @@ describe("SharedInformerFactory", () => {
     watch.fail(error);
     await settle();
 
-    // Stopped before it joined, an informer reports nothing.
+    // One stopped before it joined hears no more than that.
     const third = factory.informer(configMaps, { namespace: "default" });
     third.on("connection", (connection) => states[1]?.push(connection));
     void third.start();
@@ -324,7 +324,14 @@ describe("SharedInformerFactory", () => {
       { state: "open" },
       { state: "reconnecting", error },
     ]);
-    expect(states[1]).toEqual([{ state: "open" }, { state: "stopped" }]);
+    expect(states[1]).toEqual([
+      { state: "connecting", error: undefined },
+      { state: "open" },
+      { state: "stopped" },
+      // The third, stopped before it joined.
+      { state: "connecting", error: undefined },
+      { state: "stopped" },
+    ]);
   });
 
   it("lists afresh for an informer that starts after the connection was closed", async () => {
