@@ -44,6 +44,8 @@ kubectl config view --minify --flatten --context kind-kube-client-web |
 # new connection every few seconds: e2e-vm's ssh gives up a connection after
 # a minute without an answer, and the VM sleeps for longer than the ID token
 # lives. E2E_SLEEP_VM tells guest.sh that it is in the VM made for it.
+# E2E_VM_SSH_HOST, and the ssh on the PATH that reaches it, come from the
+# env file of e2e-vm that e2e_vm_up sources (scripts/e2e-shared.sh).
 vm_ssh=(ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5
   -o ServerAliveCountMax=3 "${E2E_VM_SSH_HOST:?e2e-vm did not say how to reach the VM}")
 "${vm_ssh[@]}" 'cd ~/checkout && rm -f ~/sleep.log ~/sleep.status && {

@@ -265,8 +265,10 @@ describe("an informer while the machine sleeps and wakes", () => {
  * for a minute longer than the ID token lives. What the page did is recorded
  * by a script the test puts in it once it is signed in and live (`recorder`).
  *
- * One browser at a time: Dex keeps one refresh token per user and client, so
- * signing in in the second browser would end the session of the first.
+ * One browser at a time: Dex keeps one refresh token per user and client and
+ * deletes the old one when the user signs in again (server/handlers.go of
+ * Dex v2.41.1), so signing in in the second browser would end the session of
+ * the first.
  */
 describe("the demo, signed in through Dex, across a sleep longer than the ID token lives", () => {
   interface Recorded {
