@@ -44,8 +44,15 @@ export interface InformerOptions {
 export type InformerConnection =
   /** The informer is not started. */
   | { state: "stopped" }
-  /** Started, and no watch has opened yet: the first list or watch is under way. */
-  | { state: "connecting" }
+  /**
+   * Started, and no watch has opened yet: the first list or watch is under
+   * way. Reported again for every attempt that fails before a watch opens.
+   */
+  | {
+      state: "connecting";
+      /** Why the last attempt failed, as `error` below; `undefined` before the first fails. */
+      error: unknown;
+    }
   /** A watch is open: changes arrive as they happen. */
   | { state: "open" }
   /**
@@ -91,7 +98,13 @@ interface Run {
   connection: InformerConnection;
 }
 
-const stopped: InformerConnection = { state: "stopped" };
+/** @internal */
+export const stoppedConnection: InformerConnection = Object.freeze({ state: "stopped" });
+/** @internal */
+export const startedConnection: InformerConnection = Object.freeze({
+  state: "connecting",
+  error: undefined,
+});
 
 /**
  * Keeps a local copy of a set of objects up to date and reports changes.
@@ -152,10 +165,13 @@ export class Informer<T extends KubeObject> {
     // Callers that do not wait for the first list must not get an unhandled rejection.
     synced.catch(() => undefined);
 
-    const run: Run = { abort, synced, hasSynced: false, connection: { state: "connecting" } };
+    // An object of its own, so that a listener can tell it from the state of a later run.
+    const connection = Object.freeze({ ...startedConnection });
+    const run: Run = { abort, synced, hasSynced: false, connection };
     this.#run = run;
-    this.#emit("connection", run.connection);
     void this.#loop(run, resolve).then(() => reject(abort.signal.reason));
+    // After the loop has set up what stop() tears down: a listener may stop.
+    this.#emit("connection", run.connection);
     return synced;
   }
 
@@ -169,7 +185,7 @@ export class Informer<T extends KubeObject> {
     this.#run = undefined;
     if (run) {
       run.abort.abort(new DOMException("the informer was stopped", "AbortError"));
-      this.#emit("connection", stopped);
+      this.#emit("connection", stoppedConnection);
     }
   }
 
@@ -180,7 +196,7 @@ export class Informer<T extends KubeObject> {
 
   /** The state of the watch connection. */
   get connection(): InformerConnection {
-    return this.#run?.connection ?? stopped;
+    return this.#run?.connection ?? stoppedConnection;
   }
 
   /** Looks an object up in the local copy. `namespace` is required for namespaced resources. */
@@ -257,17 +273,16 @@ export class Informer<T extends KubeObject> {
     }
   }
 
-  /** Reports that the watch of the run was lost, if one had opened. */
+  /** Reports that a connection or attempt of the run ended. */
   #lost(run: Run, error: unknown): void {
-    if (run.connection.state !== "connecting") {
-      this.#connect(run, { state: "reconnecting", error });
-    }
+    const state = run.connection.state === "connecting" ? "connecting" : "reconnecting";
+    this.#connect(run, { state, error });
   }
 
   #connect(run: Run, connection: InformerConnection): void {
     if (this.#run === run) {
-      run.connection = connection;
-      this.#emit("connection", connection);
+      run.connection = Object.freeze(connection);
+      this.#emit("connection", run.connection);
     }
   }
 
@@ -340,6 +355,11 @@ export class Informer<T extends KubeObject> {
     ...args: Parameters<InformerEvents<T>[E]>
   ): void {
     for (const listener of [...this.#listeners[event]]) {
+      // A listener that started or stopped the informer has made this state
+      // old: the others hear the new one instead, and not this one after it.
+      if (event === "connection" && args[0] !== this.connection) {
+        return;
+      }
       try {
         (listener as (...values: unknown[]) => void)(...args);
       } catch (error) {

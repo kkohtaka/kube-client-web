@@ -540,7 +540,7 @@ function follow(): Followed {
   // informer is back once its next watch opens.
   const showConnection = () => {
     const states = all.map(([, informer]) => informer.connection);
-    if (states.some((c) => c.state === "reconnecting" && c.error !== undefined)) {
+    if (states.some((c) => "error" in c && c.error !== undefined)) {
       setStatus("error", "Reconnecting");
     } else if (states.every((c) => c.state === "open")) {
       setStatus("synced", "Live");

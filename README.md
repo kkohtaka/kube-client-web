@@ -189,7 +189,8 @@ informer.on("connection", (connection) => {
 informer.connection; // the same, to read at any time
 ```
 
-- `connecting`: started, and no watch has opened yet.
+- `connecting`: started, and no watch has opened yet. `connection.error`
+  says why the last attempt failed, `undefined` before one has.
 - `open`: a watch is open, and changes arrive as they happen.
 - `reconnecting`: the open watch was lost and is being replaced, by a new
   watch or a new list. `connection.error` says why; it is `undefined` when
@@ -238,9 +239,9 @@ Things to know:
 - Options such as `pageSize` or `backoff` are given once, to
   `sharedInformers()`, and apply to all its informers.
 - `informers.stop()` stops every informer of the factory.
-- `connection` is the state of the shared watch while the informer is
-  started, and `stopped` otherwise. One that starts while the watch is already
-  open hears `open` once it has been told about the objects.
+- `connection` is the state of the shared watch once the informer has been
+  told about the objects, `connecting` before that, and `stopped` when it is
+  not started. One that starts while the watch is open hears `open` then.
 
 ### Logs
 

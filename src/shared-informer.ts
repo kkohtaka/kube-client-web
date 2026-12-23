@@ -1,5 +1,12 @@
 import type { KubeClient } from "./client.ts";
-import type { Informer, InformerConnection, InformerEvents, InformerOptions } from "./informer.ts";
+import {
+  type Informer,
+  type InformerConnection,
+  type InformerEvents,
+  type InformerOptions,
+  startedConnection,
+  stoppedConnection,
+} from "./informer.ts";
 import type { ResourceDescriptor } from "./resource.ts";
 import type { KubeObject } from "./types.ts";
 
@@ -157,6 +164,8 @@ interface Active<T extends KubeObject> {
   readonly lease: Lease<T>;
   readonly synced: Promise<void>;
   readonly reject: (reason: unknown) => void;
+  /** Whether it has been told about the objects and hears the informer's events. */
+  joined: boolean;
 }
 
 /**
@@ -223,6 +232,7 @@ export class SharedInformer<T extends KubeObject> {
       }
       if (this.#active === active) {
         lease.join(this.#emit);
+        active.joined = true;
         this.#emit("connection", lease.informer.connection);
       }
     });
@@ -234,7 +244,7 @@ export class SharedInformer<T extends KubeObject> {
     });
     // Callers that do not wait for the first list must not get an unhandled rejection.
     synced.catch(() => undefined);
-    const active: Active<T> = { lease, synced, reject };
+    const active: Active<T> = { lease, synced, reject, joined: false };
     this.#active = active;
     return synced;
   }
@@ -253,7 +263,9 @@ export class SharedInformer<T extends KubeObject> {
     this.#active = undefined;
     active.lease.release();
     active.reject(new DOMException("the informer was stopped", "AbortError"));
-    this.#emit("connection", { state: "stopped" });
+    if (active.joined) {
+      this.#emit("connection", stoppedConnection);
+    }
   }
 
   /** Whether this informer is started and the local copy has been filled by a list. */
@@ -261,9 +273,16 @@ export class SharedInformer<T extends KubeObject> {
     return this.#active?.lease.informer.hasSynced ?? false;
   }
 
-  /** The state of the shared watch connection; `stopped` while this informer is not started. */
+  /**
+   * The state of the shared watch connection; `stopped` while this informer
+   * is not started, and `connecting` until it has been told about the objects.
+   */
   get connection(): InformerConnection {
-    return this.#active?.lease.informer.connection ?? { state: "stopped" };
+    const active = this.#active;
+    if (!active) {
+      return stoppedConnection;
+    }
+    return active.joined ? active.lease.informer.connection : startedConnection;
   }
 
   /** Looks an object up in the local copy. `namespace` is required for namespaced resources. */
@@ -278,6 +297,10 @@ export class SharedInformer<T extends KubeObject> {
 
   readonly #emit: Emit<T> = (event, ...args) => {
     for (const listener of [...this.#listeners[event]]) {
+      // As in Informer: a state that a listener made old is not passed on.
+      if (event === "connection" && args[0] !== this.connection) {
+        return;
+      }
       try {
         (listener as (...values: unknown[]) => void)(...args);
       } catch (error) {
