@@ -128,7 +128,8 @@ export default defineConfig({
                 name: "sleep",
                 include: ["e2e/sleep/*.test.ts"],
                 environment: "node",
-                // A test sleeps for 20 s, and the clocks count on meanwhile.
+                // A test sleeps for 20 s, and the clocks count on meanwhile;
+                // those that sleep longer set their own timeout.
                 testTimeout: 180_000,
                 hookTimeout: 60_000,
               },

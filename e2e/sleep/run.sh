@@ -10,7 +10,9 @@
 # the same lock, since the VM forwards the same fixed ports), copies the
 # checkout's files and the cluster's kubeconfig into the VM, and runs
 # e2e/sleep/guest.sh there, which installs Node, Chromium and Firefox in the
-# VM and runs the tests. The VM is deleted afterwards, also on failure.
+# VM and runs the tests. The VM is deleted afterwards, also on failure. It
+# takes about half an hour: one case sleeps, in each browser, for a minute
+# longer than Dex's ID token lives.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -38,5 +40,40 @@ git ls-files -z --cached --others --exclude-standard |
 kubectl config view --minify --flatten --context kind-kube-client-web |
   "${e2e_vm}" ssh "${E2E_VM_RUN}" 'mkdir -p ~/.kube && cat > ~/.kube/config'
 
-# E2E_SLEEP_VM tells guest.sh that it is in the VM made for it.
-"${e2e_vm}" ssh "${E2E_VM_RUN}" 'cd ~/checkout && E2E_SLEEP_VM=1 ./e2e/sleep/guest.sh'
+# guest.sh runs detached in the VM, and this shell follows its log over a
+# new connection every few seconds: e2e-vm's ssh gives up a connection after
+# a minute without an answer, and the VM sleeps for longer than the ID token
+# lives. E2E_SLEEP_VM tells guest.sh that it is in the VM made for it.
+vm_ssh=(ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5
+  -o ServerAliveCountMax=3 "${E2E_VM_SSH_HOST:?e2e-vm did not say how to reach the VM}")
+"${vm_ssh[@]}" 'cd ~/checkout && rm -f ~/sleep.log ~/sleep.status && {
+  E2E_SLEEP_VM=1 setsid nohup sh -c "./e2e/sleep/guest.sh; echo \$? >~/sleep.status" \
+    >~/sleep.log 2>&1 </dev/null & }'
+chunk=$(mktemp)
+trap 'rm -f "${chunk}" "${chunk}.err"; e2e_vm_down' EXIT
+offset=0
+deadline=$((SECONDS + 90 * 60))
+reached=${SECONDS}
+for (( ; ; )); do
+  # What the log gained since the last look. While the VM sleeps it cannot
+  # be reached, but not for much longer than the longest sleep.
+  if "${vm_ssh[@]}" "tail -c +$((offset + 1)) ~/sleep.log" >"${chunk}" 2>"${chunk}.err"; then
+    reached=${SECONDS}
+  elif [ $((SECONDS - reached)) -gt $((20 * 60)) ]; then
+    echo "The VM could not be reached for 20 minutes:" >&2
+    cat "${chunk}.err" >&2
+    exit 1
+  fi
+  cat "${chunk}"
+  offset=$((offset + $(wc -c <"${chunk}")))
+  if status=$("${vm_ssh[@]}" 'cat ~/sleep.status' 2>/dev/null) && [ -n "${status}" ]; then
+    # The rest of the log, if it can still be had; the status is what counts.
+    "${vm_ssh[@]}" "tail -c +$((offset + 1)) ~/sleep.log" || true
+    exit "${status}"
+  fi
+  if [ "${SECONDS}" -gt "${deadline}" ]; then
+    echo "The tests in the VM did not end within 90 minutes." >&2
+    exit 1
+  fi
+  sleep 5
+done
