@@ -108,7 +108,9 @@ describe("the demo's dev server", () => {
         headers: { Authorization: `Bearer ${token}` },
         signal: stop.signal,
       });
+      // The API server's own headers, not ones Node made up.
       expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toMatch(/^application\/json/);
     } finally {
       clearTimeout(timer);
       stop.abort();
