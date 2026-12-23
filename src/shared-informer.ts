@@ -1,5 +1,5 @@
 import type { KubeClient } from "./client.ts";
-import type { Informer, InformerEvents, InformerOptions } from "./informer.ts";
+import type { Informer, InformerConnection, InformerEvents, InformerOptions } from "./informer.ts";
 import type { ResourceDescriptor } from "./resource.ts";
 import type { KubeObject } from "./types.ts";
 
@@ -145,6 +145,7 @@ export class SharedInformerFactory {
     informer.on("update", (object, previous) => forward("update", object, previous));
     informer.on("delete", (object) => forward("delete", object));
     informer.on("error", (error) => forward("error", error));
+    informer.on("connection", (connection) => forward("connection", connection));
 
     const shared: Shared<T> = { informer, members, stops: new Set() };
     this.#shared.set(key, shared as unknown as Shared<KubeObject>);
@@ -172,6 +173,7 @@ export class SharedInformer<T extends KubeObject> {
     update: new Set(),
     delete: new Set(),
     error: new Set(),
+    connection: new Set(),
   };
   /** The informer of the latest `start()`, kept after `stop()` for reading. */
   #informer: Informer<T> | undefined;
@@ -221,6 +223,7 @@ export class SharedInformer<T extends KubeObject> {
       }
       if (this.#active === active) {
         lease.join(this.#emit);
+        this.#emit("connection", lease.informer.connection);
       }
     });
 
@@ -250,11 +253,17 @@ export class SharedInformer<T extends KubeObject> {
     this.#active = undefined;
     active.lease.release();
     active.reject(new DOMException("the informer was stopped", "AbortError"));
+    this.#emit("connection", { state: "stopped" });
   }
 
   /** Whether this informer is started and the local copy has been filled by a list. */
   get hasSynced(): boolean {
     return this.#active?.lease.informer.hasSynced ?? false;
+  }
+
+  /** The state of the shared watch connection; `stopped` while this informer is not started. */
+  get connection(): InformerConnection {
+    return this.#active?.lease.informer.connection ?? { state: "stopped" };
   }
 
   /** Looks an object up in the local copy. `namespace` is required for namespaced resources. */

@@ -11,7 +11,9 @@ export type Entry =
   | { at: number; type: "list" | "watch" }
   | { at: number; type: "synced" }
   | { at: number; type: "add" | "update" | "delete"; name: string }
-  | { at: number; type: "error"; message: string };
+  | { at: number; type: "error"; message: string }
+  /** The informer's `connection` event; `error` only for `reconnecting`, as a string. */
+  | { at: number; type: "connection"; state: string; error?: string };
 
 export interface PageRecord {
   /** How often the page's timer is due, in milliseconds. */

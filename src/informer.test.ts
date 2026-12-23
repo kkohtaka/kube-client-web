@@ -351,6 +351,71 @@ describe("Informer", () => {
     expect(server.listRequests).toHaveLength(2);
   });
 
+  it("reports the state of the watch connection, and errors as before", async () => {
+    vi.useFakeTimers();
+    const page = fakePage();
+    const { server, informer, errors } = setup({ reconnectAfterHiddenMs: 0 });
+    const states: unknown[] = [];
+    informer.on("connection", (connection) => states.push(connection));
+    server.lists.push(new TypeError("Failed to fetch"), list("10", []));
+    expect(informer.connection).toEqual({ state: "stopped" });
+    const started = informer.start();
+    expect(informer.connection).toEqual({ state: "connecting" });
+    // A list that fails before any watch opened leaves it connecting.
+    await vi.advanceTimersByTimeAsync(100);
+    await started;
+
+    const first = await server.watch(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(informer.connection).toEqual({ state: "open" });
+    first.fail(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(informer.connection).toEqual({ state: "reconnecting", error: errors[1] });
+    await vi.advanceTimersByTimeAsync(100);
+    await server.watch(1);
+    await vi.advanceTimersByTimeAsync(0);
+
+    page.hide();
+    page.show();
+    await vi.advanceTimersByTimeAsync(0);
+    const third = await server.watch(2);
+    server.lists.push(list("20", []));
+    third.send({ type: "ADDED", object: cm("a", "11") }, expired);
+    await vi.advanceTimersByTimeAsync(0);
+    await server.watch(3);
+    await vi.advanceTimersByTimeAsync(0);
+    informer.stop();
+
+    expect(errors).toEqual([expect.any(TypeError), expect.any(TypeError)]);
+    expect(states).toEqual([
+      { state: "connecting" },
+      { state: "open" },
+      { state: "reconnecting", error: errors[1] },
+      { state: "open" },
+      { state: "reconnecting", error: undefined },
+      { state: "open" },
+      { state: "reconnecting", error: expect.objectContaining({ status: 410 }) },
+      { state: "open" },
+      { state: "stopped" },
+    ]);
+    expect(informer.connection).toEqual({ state: "stopped" });
+  });
+
+  it("reports nothing about the connection of a run that was stopped", async () => {
+    const { server, informer } = setup();
+    server.lists.push(list("10", []), list("20", []));
+    await informer.start();
+    const first = await server.watch(0);
+    await settle();
+    informer.stop();
+    const states: unknown[] = [];
+    informer.on("connection", (connection) => states.push(connection));
+    await informer.start();
+    first.fail(new TypeError("network error"));
+    await settle();
+    expect(states).toEqual([{ state: "connecting" }, { state: "open" }]);
+  });
+
   it("closes the connection and goes quiet when stopped", async () => {
     const { server, informer, log } = setup();
     server.lists.push(list("10", [cm("a", "3")]));

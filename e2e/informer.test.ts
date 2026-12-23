@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import type { InformerConnection } from "../src/index.ts";
 import {
   type ConfigMap,
   client,
@@ -88,6 +89,8 @@ describe("informers in the browser", () => {
     cleanups.push(() => informer.stop());
     const errors: unknown[] = [];
     informer.on("error", (error) => errors.push(error));
+    const states: InformerConnection[] = [];
+    informer.on("connection", (connection) => states.push(connection));
     await informer.start();
     expect(informer.list()).toEqual([]);
 
@@ -96,6 +99,14 @@ describe("informers in the browser", () => {
     await resource.create({ metadata: { name, namespace, labels } });
     await eventually(() => informer.get(name, namespace) !== undefined, "the object to appear");
     expect(errors).toEqual([]);
+    // Each watch the server ended was replaced, which is no error.
+    expect(states.slice(0, 4)).toEqual([
+      { state: "connecting" },
+      { state: "open" },
+      { state: "reconnecting", error: undefined },
+      { state: "open" },
+    ]);
+    expect(states.filter((c) => c.state === "reconnecting" && c.error !== undefined)).toEqual([]);
   });
 
   it("reports what changed while it was stopped", async () => {

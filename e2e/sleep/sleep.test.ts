@@ -241,6 +241,14 @@ describe("an informer while the machine sleeps and wakes", () => {
     expect(at(watches, -1)).toBeGreaterThan(at(errors, -1));
     expect(at(watches, -1)).toBeLessThanOrEqual(wokeAt + 1000);
     expect(arrivedAfterMs).toBeLessThan(3000);
+    // The informer said the watch was lost as it went to sleep, and that it
+    // was open again on waking.
+    const states = of(record, "connection");
+    const lost = states.filter((c) => c.state === "reconnecting" && c.error !== "undefined");
+    expect(at(lost, 0)).toBeLessThanOrEqual(sleptAt + 1000);
+    expect(states.at(-1)?.state).toBe("open");
+    expect(at(states, -1)).toBeGreaterThan(at(lost, -1));
+    expect(at(states, -1)).toBeLessThanOrEqual(wokeAt + 1000);
   });
 
   it("in Firefox: the watch outlives the sleep, and Firefox fails it itself a few seconds after waking", async () => {
@@ -259,6 +267,12 @@ describe("an informer while the machine sleeps and wakes", () => {
     expect(watches).toHaveLength(2);
     expect(at(watches, 1)).toBeGreaterThan(at(errors, 0));
     expect(at(watches, 1)).toBeLessThan(at(errors, 0) + 2000);
+    // The informer said the watch was lost when Firefox failed it, and that
+    // the next one was open within two seconds.
+    const states = of(record, "connection").map(({ at, state }) => ({ at, state }));
+    expect(states.map((c) => c.state)).toEqual(["connecting", "open", "reconnecting", "open"]);
+    expect(Math.abs(at(states, 2) - at(errors, 0))).toBeLessThan(100);
+    expect(at(states, 3)).toBeLessThan(at(states, 2) + 2000);
   });
 });
 
@@ -292,8 +306,8 @@ describe("the demo, signed in through Dex, across a sleep longer than the ID tok
    * entries the demo adds to its log (kind and text), whether it shows the
    * sign-in again, each request to the token endpoint (a renewal: the
    * sign-in's own came before), and the timer's gaps, one of which is the
-   * sleep. The demo's status is left out: it says "Reconnecting" after an
-   * error until the next change arrives, however soon the informer is back.
+   * sleep. The demo's status is left out: the informers' own record, in the
+   * cases above, shows when a watch was lost and open again.
    */
   const recorder = `(() => {
     const record = { entries: [] };

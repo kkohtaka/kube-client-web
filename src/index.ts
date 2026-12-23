@@ -8,7 +8,12 @@ export {
   type TokenSource,
 } from "./client.ts";
 export { ApiError, isGone } from "./errors.ts";
-export { Informer, type InformerEvents, type InformerOptions } from "./informer.ts";
+export {
+  Informer,
+  type InformerConnection,
+  type InformerEvents,
+  type InformerOptions,
+} from "./informer.ts";
 export type { LogOptions } from "./log.ts";
 export {
   createOidcAuth,

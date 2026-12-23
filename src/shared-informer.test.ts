@@ -287,6 +287,37 @@ describe("SharedInformerFactory", () => {
     expect(second.list()).toEqual([cm("a", "11")]);
   });
 
+  it("reports the state of the shared connection to each informer while it is started", async () => {
+    const { server, factory } = setup();
+    server.lists.push(list("10", []));
+    const first = factory.informer(configMaps, { namespace: "default" });
+    const second = factory.informer(configMaps, { namespace: "default" });
+    const states: unknown[][] = [[], []];
+    first.on("connection", (connection) => states[0]?.push(connection));
+    second.on("connection", (connection) => states[1]?.push(connection));
+    expect(first.connection).toEqual({ state: "stopped" });
+
+    await first.start();
+    const watch = await server.watch(0);
+    await settle();
+    expect(first.connection).toEqual({ state: "open" });
+    // One that joins later hears the state it joins in.
+    await second.start();
+    await settle();
+    second.stop();
+    expect(second.connection).toEqual({ state: "stopped" });
+    const error = new TypeError("network error");
+    watch.fail(error);
+    await settle();
+
+    expect(states[0]).toEqual([
+      { state: "connecting" },
+      { state: "open" },
+      { state: "reconnecting", error },
+    ]);
+    expect(states[1]).toEqual([{ state: "open" }, { state: "stopped" }]);
+  });
+
   it("lists afresh for an informer that starts after the connection was closed", async () => {
     const { server, factory } = setup();
     server.lists.push(list("10", [cm("a", "3"), cm("b", "7")]));

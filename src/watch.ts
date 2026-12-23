@@ -69,6 +69,11 @@ export interface ReconnectingWatchOptions extends WatchOptions {
   /** Called each time the connection ended and the watch is about to reconnect. */
   onReconnect?: ((info: ReconnectInfo) => void) | undefined;
   /**
+   * Called each time a connection opens: the server has answered the request
+   * and its events can follow.
+   */
+  onOpen?: (() => void) | undefined;
+  /**
    * When the page becomes visible again after it was hidden for at least this
    * long, replace the connection right away, and do not wait any longer before
    * the next attempt. A connection may have died unnoticed while the page was
@@ -93,6 +98,7 @@ export async function* watchOnce<T extends KubeObject>(
   client: KubeClient,
   path: string,
   options: Omit<WatchOptions, "namespace">,
+  onOpen?: () => void,
 ): AsyncGenerator<WatchEvent<T>, void, undefined> {
   const {
     signal,
@@ -177,6 +183,7 @@ export async function* watchOnce<T extends KubeObject>(
     if (!response.body) {
       throw new Error("the watch response has no body");
     }
+    onOpen?.();
 
     // The body is one JSON document per line, delivered in arbitrary chunks.
     const reader = response.body.getReader();
@@ -224,6 +231,7 @@ export async function* watchWithReconnect<T extends KubeObject>(
   const {
     backoff: backoffOptions,
     onReconnect,
+    onOpen,
     reconnectAfterHiddenMs = 10_000,
     ...watchOptions
   } = options;
@@ -241,11 +249,12 @@ export async function* watchWithReconnect<T extends KubeObject>(
       let failed = false;
       const returned = returns.signal;
       try {
-        const events = watchOnce<T>(client, path, {
-          ...watchOptions,
-          resourceVersion,
-          signal: orReturned(returned),
-        });
+        const events = watchOnce<T>(
+          client,
+          path,
+          { ...watchOptions, resourceVersion, signal: orReturned(returned) },
+          onOpen,
+        );
         for await (const event of events) {
           progressed = true;
           backoff.reset();

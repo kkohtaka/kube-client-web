@@ -109,7 +109,9 @@ for await (const event of configMaps.watch({
 ```
 
 `watchWithReconnect` keeps going: when a connection closes or fails it connects
-again from the last version it saw, waiting longer after repeated failures. It
+again from the last version it saw, waiting longer after repeated failures.
+`onReconnect` is called each time a connection ended, and `onOpen` each time
+the server has answered a new one. It
 only ends by throwing, either because `signal` aborted or because the server
 gave an answer that retrying cannot change. The one to expect is 410 Gone: the
 version to resume from is too old, and the caller has to list again.
@@ -174,6 +176,31 @@ Things to know:
 - Objects in a list come without `apiVersion` and `kind`; the API server only
   sets them on single objects and watch events.
 
+For a status display, such as "Live" or "Reconnecting", use `connection`, not
+`error`. An `error` does not say whether the informer is back, and some do not
+concern the connection at all, such as a listener that threw. `connection`
+says whether a watch is open, and the `connection` event reports each change:
+
+```ts
+informer.on("connection", (connection) => {
+  // "stopped", "connecting", "open" or "reconnecting"
+  show(connection.state === "open" ? "Live" : connection.state);
+});
+informer.connection; // the same, to read at any time
+```
+
+- `connecting`: started, and no watch has opened yet.
+- `open`: a watch is open, and changes arrive as they happen.
+- `reconnecting`: the open watch was lost and is being replaced, by a new
+  watch or a new list. `connection.error` says why; it is `undefined` when
+  the server ended the watch normally, as it does every five to ten minutes,
+  or when the informer replaced it because the page came back into view.
+  Each further failed attempt reports `reconnecting` again with its own
+  error, until a watch opens.
+- `stopped`: not started, or stopped.
+
+A lost watch is still reported as an `error` too, as before.
+
 ### Shared informers
 
 When several parts of a page follow the same objects, a shared informer
@@ -211,6 +238,9 @@ Things to know:
 - Options such as `pageSize` or `backoff` are given once, to
   `sharedInformers()`, and apply to all its informers.
 - `informers.stop()` stops every informer of the factory.
+- `connection` is the state of the shared watch while the informer is
+  started, and `stopped` otherwise. One that starts while the watch is already
+  open hears `open` once it has been told about the objects.
 
 ### Logs
 
