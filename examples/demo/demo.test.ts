@@ -3,7 +3,7 @@ import { AxeBuilder } from "@axe-core/playwright";
 import { type Browser, chromium, type Locator, type Page } from "playwright";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { kubectl } from "../../e2e/kubectl.ts";
+import { kubectl, serviceAccount } from "../../e2e/kubectl.ts";
 
 let server: ViteDevServer;
 let browser: Browser;
@@ -89,6 +89,32 @@ async function eventually(check: () => Promise<boolean>, what: string): Promise<
     await new Promise((done) => setTimeout(done, 100));
   }
 }
+
+describe("the demo's dev server", () => {
+  it("passes on the headers of a watch that has nothing to send yet at once", async () => {
+    const token = await kubectl("-n", "default", "create", "token", serviceAccount);
+    const list = JSON.parse(
+      await kubectl("get", "--raw", "/api/v1/namespaces/default/configmaps?limit=1"),
+    ) as { metadata: { resourceVersion: string } };
+    const query = new URLSearchParams({
+      watch: "true",
+      resourceVersion: list.metadata.resourceVersion,
+      fieldSelector: "metadata.name=nothing-by-this-name",
+    });
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(new Error("no headers within 5 s")), 5000);
+    try {
+      const response = await fetch(`${url}k8s/api/v1/namespaces/default/configmaps?${query}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: stop.signal,
+      });
+      expect(response.status).toBe(200);
+    } finally {
+      clearTimeout(timer);
+      stop.abort();
+    }
+  });
+});
 
 describe("the demo page", () => {
   let own: Locator;

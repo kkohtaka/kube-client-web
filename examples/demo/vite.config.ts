@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
+import { flushHeaders } from "../../e2e/dev-proxy.ts";
 import { kubectl } from "../../e2e/kubectl.ts";
 
 export default defineConfig(async ({ command }) => {
@@ -39,6 +40,7 @@ export default defineConfig(async ({ command }) => {
           secure: false,
           changeOrigin: true,
           rewrite: (path: string) => path.replace(/^\/k8s/, ""),
+          configure: flushHeaders,
         },
         "/idp": {
           target: "https://127.0.0.1:5556",
