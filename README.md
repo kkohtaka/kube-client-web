@@ -194,6 +194,9 @@ informer.connection; // the same, to read at any time
 - `open`: the server has answered a watch request, and changes arrive as
   they happen. A server that cannot resume from the version asked for says
   so right after, in the watch itself, and the state is `reconnecting` then.
+  The API server answers at once, but a proxy in between may hold the
+  answer back until the first event, as Node's `http` does unless told to
+  flush, and `open` then comes as late as that.
 - `reconnecting`: the open watch was lost and is being replaced, by a new
   watch or a new list. `connection.error` says why; it is `undefined` when
   the server ended the watch normally, as it does every five to ten minutes,
