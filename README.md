@@ -462,6 +462,14 @@ itself, and the informer reports one `error` and replaces the watch at once.
 Chrome on macOS fails the watch as Chromium does on Linux; Firefox and
 Safari on macOS have not been checked.
 
+A sleep longer than the ID token lives changes nothing of that. In the same
+tests, with the demo signed in through Dex and a sleep of eleven minutes, a
+minute longer than the token lives, the first request after waking renewed
+the token, once for all the informers, and no request was refused for the
+expired one. The demo stayed signed in, and changes made after
+waking arrived, in Chromium and in Firefox, also after the watches had been
+replaced.
+
 ## Browser support
 
 The end-to-end tests run in Chromium, Firefox and WebKit, including an API
@@ -501,8 +509,10 @@ and the kernel wakes up by itself. Unlike after a real sleep, both of the
 page's clocks keep counting and the page is not hidden. The API server is in
 the VM and sleeps too, so nothing changes during the sleep and the server
 does not end the watch meanwhile; a cluster that runs on while the browser
-sleeps, and a sleep longer than the ID token lasts, are not covered there
-yet.
+sleeps is not covered there yet. One case signs in to the demo through Dex
+and sleeps for a minute longer than the ID token lives, one browser after
+the other, since Dex keeps one refresh token per user and client and a
+second sign-in would end the first session.
 
 Not checked anywhere: sleep in Safari and in Firefox on macOS, a page the
 browser discarded, phones, and pauses so long that the version a watch had

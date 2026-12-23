@@ -59,9 +59,18 @@ function geckodriver(): string {
   throw new Error("geckodriver not found: put it on the PATH or set GECKODRIVER");
 }
 
-export async function startFirefox(): Promise<RealFirefox> {
+export async function startFirefox({
+  acceptInsecureCerts = false,
+}: {
+  acceptInsecureCerts?: boolean;
+} = {}): Promise<RealFirefox> {
   const options = new firefox.Options();
   options.enableBidi();
+  // For pages whose certificate the browser does not trust, such as Dex's
+  // sign-in page in the e2e cluster.
+  if (acceptInsecureCerts) {
+    options.setAcceptInsecureCerts(true);
+  }
   if (process.env.FIREFOX_BIN) {
     options.setBinary(process.env.FIREFOX_BIN);
   }
