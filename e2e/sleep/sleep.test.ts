@@ -227,52 +227,50 @@ async function sleepAndWake(browser: keyof typeof drivers) {
 }
 
 describe("an informer while the machine sleeps and wakes", () => {
-  it("in Chromium: the watch fails as the machine goes to sleep, and a new one opens on waking", async () => {
+  it("in Chromium: the watch fails as the machine goes to sleep, and a new one opens on waking, with no error", async () => {
     const { record, sleptAt, wokeAt, arrivedAfterMs } = await sleepAndWake("chromium");
-    const errors = of(record, "error");
     // Chromium ends its connections when it is told the machine goes to
-    // sleep, before it is frozen, and the informer reports that. (Seen: one
-    // error, and no retry before the freeze. A retry that came before it
-    // would fail on waking, so it is allowed an error of its own then.)
-    expect(at(errors, 0)).toBeLessThanOrEqual(sleptAt + 1000);
-    expect(at(errors, -1)).toBeLessThanOrEqual(wokeAt + 1000);
-    // It connects again once it runs again, and that watch holds.
-    const watches = of(record, "watch");
-    expect(at(watches, -1)).toBeGreaterThan(at(errors, -1));
-    expect(at(watches, -1)).toBeLessThanOrEqual(wokeAt + 1000);
-    expect(arrivedAfterMs).toBeLessThan(3000);
-    // The informer said the watch was lost as it went to sleep, and that it
-    // was open again on waking.
+    // sleep, before it is frozen, and the informer says the watch was lost.
     const states = of(record, "connection");
     const lost = states.filter((c) => c.state === "reconnecting" && c.error !== "undefined");
     expect(at(lost, 0)).toBeLessThanOrEqual(sleptAt + 1000);
+    // It connects again once it runs again, and that watch holds.
+    const watches = of(record, "watch");
+    expect(at(watches, -1)).toBeGreaterThan(at(lost, -1));
+    expect(at(watches, -1)).toBeLessThanOrEqual(wokeAt + 1000);
+    expect(arrivedAfterMs).toBeLessThan(3000);
     expect(states.at(-1)?.state).toBe("open");
     expect(at(states, -1)).toBeGreaterThan(at(lost, -1));
     expect(at(states, -1)).toBeLessThanOrEqual(wokeAt + 1000);
+    // The new watch opened within five seconds of the page running again, so
+    // the lost one is no error. (Seen: no retry before the freeze, which
+    // would fail and be reported.)
+    expect(of(record, "error")).toEqual([]);
   });
 
-  it("in Firefox: the watch outlives the sleep, and Firefox fails it itself a few seconds after waking", async () => {
+  it("in Firefox: the watch outlives the sleep, and Firefox fails it itself a few seconds after waking, with no error", async () => {
     const { record, wokeAt, arrivedAfterMs, watchesWhenArrived } = await sleepAndWake("firefox");
     // Nothing happens as the machine goes to sleep, and the change made
     // after waking comes over the watch opened before.
     expect(watchesWhenArrived).toBe(1);
     expect(arrivedAfterMs).toBeLessThan(3000);
-    // Some seconds later Firefox fails that connection (seen: about six), the
-    // informer reports it once and opens a new watch at once.
-    const errors = of(record, "error");
-    expect(errors).toHaveLength(1);
-    expect(at(errors, 0)).toBeGreaterThan(wokeAt + 2000);
-    expect(at(errors, 0)).toBeLessThan(wokeAt + 15_000);
+    // Some seconds later Firefox fails that connection (seen: about six), and
+    // the informer says so and requests a new watch at once.
+    const states = of(record, "connection").map(({ at, state }) => ({ at, state }));
+    expect(states.slice(0, 3).map((c) => c.state)).toEqual(["connecting", "open", "reconnecting"]);
+    expect(at(states, 2)).toBeGreaterThan(wokeAt + 2000);
+    expect(at(states, 2)).toBeLessThan(wokeAt + 15_000);
     const watches = of(record, "watch");
     expect(watches).toHaveLength(2);
-    expect(at(watches, 1)).toBeGreaterThan(at(errors, 0));
-    expect(at(watches, 1)).toBeLessThan(at(errors, 0) + 2000);
-    // The informer said the watch was lost when Firefox failed it, and that
-    // the next one was open within two seconds.
-    const states = of(record, "connection").map(({ at, state }) => ({ at, state }));
-    expect(states.map((c) => c.state)).toEqual(["connecting", "open", "reconnecting", "open"]);
-    expect(Math.abs(at(states, 2) - at(errors, 0))).toBeLessThan(100);
-    expect(at(states, 3)).toBeLessThan(at(states, 2) + 2000);
+    expect(at(watches, 1)).toBeGreaterThan(at(states, 2));
+    expect(at(watches, 1)).toBeLessThan(at(states, 2) + 2000);
+    // Firefox tells of the new watch only with its first event or bookmark,
+    // which may come after the record is read (seen: not by then), so it may
+    // or may not be open yet.
+    expect(states.slice(3).map((c) => c.state)).toEqual(states.length > 3 ? ["open"] : []);
+    // Its request was still under way five seconds after the loss, so the
+    // lost watch is no error.
+    expect(of(record, "error")).toEqual([]);
   });
 });
 
@@ -566,20 +564,17 @@ describe("the demo, signed in through Dex, across a sleep longer than the ID tok
     timeout: 20 * 60_000,
   }, async () => {
     const r = await signedInSleep("chromium");
-    const errors = expectRenewed(r);
-    expect(at(errors, 0)).toBeLessThanOrEqual(r.sleptAt + 1000);
-    expect(at(errors, -1)).toBeLessThanOrEqual(r.wokeAt + 1000);
+    // The watches are open again within five seconds of waking: no error.
+    expect(expectRenewed(r)).toEqual([]);
   });
 
   it("in Firefox: the watches outlive the sleep, and come back with a renewed token after Firefox fails them", {
     timeout: 20 * 60_000,
   }, async () => {
     const r = await signedInSleep("firefox");
-    const errors = expectRenewed(r);
     // Nothing fails as the machine goes to sleep; some seconds after waking
-    // Firefox fails the connections (seen: about six).
-    expect(errors.length).toBeGreaterThan(0);
-    expect(at(errors, 0)).toBeGreaterThan(r.wokeAt + 2000);
-    expect(at(errors, -1)).toBeLessThan(r.wokeAt + 15_000);
+    // Firefox fails the connections (seen: about six), and the informers
+    // replace them at once: no error.
+    expect(expectRenewed(r)).toEqual([]);
   });
 });
