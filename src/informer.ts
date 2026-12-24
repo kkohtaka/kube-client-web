@@ -1,9 +1,17 @@
 import { Backoff, type BackoffOptions, sleep } from "./backoff.ts";
 import { isGone } from "./errors.ts";
-import type { ResourceClient } from "./resource-client.ts";
+import { type ResourceClient, reconnectingWatch } from "./resource-client.ts";
 import type { KubeObject } from "./types.ts";
 import { pageReturns } from "./visibility.ts";
-import type { WatchEvent } from "./watch.ts";
+import type { ReconnectingWatchOptions, WatchEvent } from "./watch.ts";
+
+/**
+ * How long a watch that was open and is lost may take to be replaced before
+ * its error is reported, counted in time the page runs.
+ */
+const RECOVER_MS = 5000;
+/** A timer that fires this much after it was due shows that the page did not run. */
+const TIMER_LATE_MS = 2000;
 
 export interface InformerOptions {
   /** Namespace to follow. Omit to follow a namespaced resource across all namespaces. */
@@ -64,10 +72,10 @@ export type InformerConnection =
       state: "reconnecting";
       /**
        * Why the last connection or attempt ended: what the `error` event
-       * reports, or for example an expired version, which the informer
-       * handles by listing again. `undefined` when the server ended the watch
-       * normally or the informer replaced it because the page came back into
-       * view.
+       * reports or holds back for five seconds, or for example an expired
+       * version, which the informer handles by listing again. `undefined`
+       * when the server ended the watch normally or the informer replaced it
+       * because the page came back into view.
        */
       error: unknown;
     };
@@ -83,6 +91,10 @@ export interface InformerEvents<T> {
    * Something failed. The informer keeps going and tries again by itself, so
    * this is for reporting; call `stop()` to give up. Exceptions thrown by
    * other listeners are reported here as well.
+   *
+   * A watch that was open and is lost is reported only if, five seconds
+   * after (while the page runs), no new watch has opened and none is under
+   * way; README.md says more.
    */
   error: (error: unknown) => void;
   /** The state of the watch connection changed; see {@link InformerConnection}. */
@@ -96,6 +108,20 @@ interface Run {
   readonly synced: Promise<void>;
   hasSynced: boolean;
   connection: InformerConnection;
+  /** Runs for {@link RECOVER_MS} after an open watch was lost with an error. */
+  recovery?: Recovery | undefined;
+}
+
+interface Recovery {
+  timer?: ReturnType<typeof setTimeout> | undefined;
+  /** The error of the lost watch, until it is reported. */
+  held?: { error: unknown } | undefined;
+  /** Whether a watch opened again since: the held error is then reported only with a later failure. */
+  reopened: boolean;
+  /** Whether a watch request is under way that has neither opened nor failed yet. */
+  requested: boolean;
+  /** Whether the five seconds are over, and only the request under way is awaited. */
+  over: boolean;
 }
 
 /** @internal */
@@ -219,7 +245,16 @@ export class Informer<T extends KubeObject> {
     const { reconnectAfterHiddenMs = 10_000 } = this.#options;
     const backoff = new Backoff(this.#options.backoff);
     const returns = pageReturns(reconnectAfterHiddenMs);
-    signal.addEventListener("abort", () => returns.stop(), { once: true });
+    signal.addEventListener(
+      "abort",
+      () => {
+        returns.stop();
+        // A stopped informer reports nothing more, not even a held error.
+        clearTimeout(run.recovery?.timer);
+        run.recovery = undefined;
+      },
+      { once: true },
+    );
 
     while (!signal.aborted) {
       let watched = false;
@@ -228,7 +263,7 @@ export class Informer<T extends KubeObject> {
         run.hasSynced = true;
         onSynced();
 
-        const events = this.#resource.watchWithReconnect({
+        const options: ReconnectingWatchOptions = {
           namespace,
           labelSelector,
           fieldSelector,
@@ -239,13 +274,33 @@ export class Informer<T extends KubeObject> {
           backoff: this.#options.backoff,
           reconnectAfterHiddenMs,
           signal,
-          onOpen: () => this.#connect(run, { state: "open" }),
+          onOpen: () => {
+            const { recovery } = run;
+            if (recovery?.over) {
+              run.recovery = undefined;
+            } else if (recovery) {
+              recovery.reopened = true;
+              recovery.requested = false;
+            }
+            this.#connect(run, { state: "open" });
+          },
           onReconnect: ({ error }) => {
+            const wasOpen = run.connection.state === "open";
             this.#lost(run, error);
-            if (error !== undefined) {
-              this.#emit("error", error);
+            if (error === undefined) {
+              return;
+            }
+            if (wasOpen && !run.recovery) {
+              this.#recover(run, error);
+            } else {
+              this.#fail(run, error);
             }
           },
+        };
+        const events = reconnectingWatch(this.#resource, options, () => {
+          if (run.recovery) {
+            run.recovery.requested = true;
+          }
         });
         for await (const event of events) {
           watched = true;
@@ -259,12 +314,16 @@ export class Informer<T extends KubeObject> {
         this.#lost(run, error);
         if (isGone(error)) {
           // Expected now and then: the version to resume from has expired, so
-          // list again. Right away if the watch had been working.
+          // list again. Right away if the watch had been working. That counts
+          // as a reconnect under way for a lost watch.
+          if (run.recovery) {
+            run.recovery.requested = true;
+          }
           if (watched) {
             continue;
           }
         } else {
-          this.#emit("error", error);
+          this.#fail(run, error);
         }
       }
       try {
@@ -276,8 +335,74 @@ export class Informer<T extends KubeObject> {
     }
   }
 
+  /**
+   * Holds the error of an open watch that was lost, as the `error` event
+   * says. A request under way counts: Firefox and WebKit tell of a watch that
+   * opened only with its first byte, which may take a minute.
+   */
+  #recover(run: Run, error: unknown): void {
+    // A connection listener may have stopped the informer meanwhile.
+    if (this.#run !== run) {
+      return;
+    }
+    const recovery: Recovery = { held: { error }, reopened: false, requested: false, over: false };
+    const wait = (): void => {
+      const dueAt = Date.now() + RECOVER_MS;
+      recovery.timer = setTimeout(() => {
+        if (!recovery.reopened && Date.now() - dueAt >= TIMER_LATE_MS) {
+          // The page did not run (a background tab, a sleep), so it could not
+          // connect either. A hanging attempt still ends at its deadline.
+          wait();
+          return;
+        }
+        recovery.timer = undefined;
+        if (!recovery.reopened && recovery.requested && recovery.held) {
+          recovery.over = true;
+          return;
+        }
+        run.recovery = undefined;
+        if (recovery.held && !recovery.reopened) {
+          this.#emit("error", recovery.held.error);
+        }
+      }, RECOVER_MS);
+    };
+    wait();
+    run.recovery = recovery;
+  }
+
+  /**
+   * Reports a failure of the connection. One that follows a lost watch
+   * within {@link RECOVER_MS} reports the held error first: a connection
+   * that keeps failing is not hidden.
+   */
+  #fail(run: Run, error: unknown): void {
+    // A connection listener may have stopped the informer meanwhile.
+    if (this.#run !== run) {
+      return;
+    }
+    const { recovery } = run;
+    const held = recovery?.held;
+    if (recovery) {
+      recovery.held = undefined;
+    }
+    if (recovery?.over) {
+      run.recovery = undefined;
+    }
+    if (held) {
+      this.#emit("error", held.error);
+      // A listener may have stopped the informer on hearing it.
+      if (this.#run !== run) {
+        return;
+      }
+    }
+    this.#emit("error", error);
+  }
+
   /** Reports that a connection or attempt of the run ended. */
   #lost(run: Run, error: unknown): void {
+    if (run.recovery) {
+      run.recovery.requested = false;
+    }
     const { state } = run.connection;
     // An attempt that was replaced before it opened leaves the reason of the
     // one before it standing.

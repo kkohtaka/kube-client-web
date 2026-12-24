@@ -247,7 +247,10 @@ describe("Informer", () => {
 
   it("reports watch connection failures and resumes without listing again", async () => {
     vi.useFakeTimers();
-    const { server, informer, log, errors } = setup();
+    // Slower than the five seconds an open watch that was lost gets to open again.
+    const { server, informer, log, errors } = setup({
+      backoff: { initialDelayMs: 6000, jitter: 0 },
+    });
     server.lists.push(list("10", []));
     await informer.start();
 
@@ -255,7 +258,9 @@ describe("Informer", () => {
     first.send({ type: "ADDED", object: cm("a", "11") });
     await vi.advanceTimersByTimeAsync(0);
     first.fail(new TypeError("network error"));
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(errors).toEqual([expect.any(TypeError)]);
+    await vi.advanceTimersByTimeAsync(1000);
 
     const second = await server.watch(1);
     expect(second.url.searchParams.get("resourceVersion")).toBe("11");
@@ -351,7 +356,7 @@ describe("Informer", () => {
     expect(server.listRequests).toHaveLength(2);
   });
 
-  it("reports the state of the watch connection, and errors as before", async () => {
+  it("reports the state of the watch connection, and errors but a watch lost and open again at once", async () => {
     vi.useFakeTimers();
     const page = fakePage();
     const { server, informer, errors } = setup({ reconnectAfterHiddenMs: 0 });
@@ -368,9 +373,10 @@ describe("Informer", () => {
     const first = await server.watch(0);
     await vi.advanceTimersByTimeAsync(0);
     expect(informer.connection).toEqual({ state: "open" });
-    first.fail(new TypeError("network error"));
+    const lost = new TypeError("network error");
+    first.fail(lost);
     await vi.advanceTimersByTimeAsync(0);
-    expect(informer.connection).toEqual({ state: "reconnecting", error: errors[1] });
+    expect(informer.connection).toEqual({ state: "reconnecting", error: lost });
     await vi.advanceTimersByTimeAsync(100);
     await server.watch(1);
     await vi.advanceTimersByTimeAsync(0);
@@ -386,12 +392,13 @@ describe("Informer", () => {
     await vi.advanceTimersByTimeAsync(0);
     informer.stop();
 
-    expect(errors).toEqual([expect.any(TypeError), expect.any(TypeError)]);
+    // The watch that was lost opened again within five seconds: no error for it.
+    expect(errors).toEqual([expect.any(TypeError)]);
     expect(states).toEqual([
       { state: "connecting", error: undefined },
       { state: "connecting", error: errors[0] },
       { state: "open" },
-      { state: "reconnecting", error: errors[1] },
+      { state: "reconnecting", error: lost },
       { state: "open" },
       { state: "reconnecting", error: undefined },
       { state: "open" },
@@ -731,5 +738,306 @@ describe("Informer", () => {
 
     expect(log).toEqual([["add", "a"]]);
     expect(informer.list()).toEqual([cm("a", "3")]);
+  });
+});
+
+describe("Informer, when an open watch is lost", () => {
+  /**
+   * Starts an informer whose first watch is open. Later watch requests go as
+   * `control.next` says: to the server, refused with an error, answered with
+   * a response, or held without an answer, as Firefox and WebKit give none
+   * until the first byte, until the test answers or refuses them.
+   */
+  async function opened(options: InformerOptions = {}) {
+    vi.useFakeTimers();
+    const server = fakeServer();
+    const control: {
+      next?: Error | Response | "hold" | undefined;
+      /** Hold list requests as well. */
+      holdLists?: boolean;
+      held?: { answer: () => void; refuse: (error: unknown) => void } | undefined;
+    } = {};
+    const informer = createClient({
+      baseUrl: "https://k8s.example.test",
+      fetch: async (input, init) => {
+        const watch = String(input).includes("watch=true");
+        const next = watch ? control.next : control.holdLists && "hold";
+        if (!next) {
+          return server.fetch(input, init);
+        }
+        if (next instanceof Error) {
+          throw next;
+        }
+        if (next instanceof Response) {
+          return next;
+        }
+        return new Promise((resolve, reject) => {
+          control.held = { answer: () => resolve(server.fetch(input, init)), refuse: reject };
+        });
+      },
+    })
+      .resource(configMaps)
+      .informer({ namespace: "default", backoff, ...options });
+    running.push(informer);
+    const errors: unknown[] = [];
+    informer.on("error", (error) => errors.push(error));
+    server.lists.push(list("10", []));
+    await informer.start();
+    const first = await server.watch(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(informer.connection).toEqual({ state: "open" });
+    const held = () => control.held ?? expect.fail("no watch request held");
+    return { server, informer, errors, first, control, held };
+  }
+  const slow = { backoff: { initialDelayMs: 60_000, jitter: 0 } };
+
+  it("reports no error when the next watch opens within five seconds", async () => {
+    const { server, informer, errors, first } = await opened();
+    const lost = new TypeError("network error");
+    first.fail(lost);
+    await vi.advanceTimersByTimeAsync(0);
+    // The connection still tells what happened.
+    expect(informer.connection).toEqual({ state: "reconnecting", error: lost });
+    await vi.advanceTimersByTimeAsync(100);
+    await server.watch(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(informer.connection).toEqual({ state: "open" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
+    expect(server.listRequests).toHaveLength(1);
+  });
+
+  it("reports the error once, five seconds after the loss, when no watch is requested by then", async () => {
+    const { server, errors, first } = await opened(slow);
+    const lost = new TypeError("network error");
+    first.fail(lost);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(errors).toEqual([lost]);
+    // The watch that opens later changes nothing about that.
+    await vi.advanceTimersByTimeAsync(55_000);
+    await server.watch(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([lost]);
+  });
+
+  it("reports both errors at once when the next attempt fails within five seconds", async () => {
+    const { server, errors, first, control } = await opened();
+    const lost = new TypeError("network error");
+    const refused = new TypeError("connection refused");
+    control.next = refused;
+    first.fail(lost);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(errors).toEqual([lost, refused]);
+    // A watch that opens then brings back nothing that was reported.
+    control.next = undefined;
+    await vi.advanceTimersByTimeAsync(200);
+    await server.watch(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([lost, refused]);
+  });
+
+  it("reports the held error before an answer that reconnecting cannot change", async () => {
+    const { server, errors, first, control } = await opened();
+    const lost = new TypeError("network error");
+    control.next = status(403, "Forbidden");
+    server.lists.push(list("20", []));
+    first.fail(lost);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(errors).toEqual([lost, expect.objectContaining({ status: 403 })]);
+  });
+
+  it("reports no error when the next watch request finds its version expired and lists again", async () => {
+    const { server, errors, first, control, held } = await opened();
+    control.next = status(410, "Expired");
+    control.holdLists = true;
+    first.fail(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(errors).toEqual([]);
+    control.next = undefined;
+    control.holdLists = false;
+    server.lists.push(list("20", []));
+    held().answer();
+    await server.watch(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
+  });
+
+  it("reports both errors at once when the next watch is lost within five seconds as well", async () => {
+    const { server, errors, first } = await opened();
+    const lost = new TypeError("network error");
+    first.fail(lost);
+    await vi.advanceTimersByTimeAsync(100);
+    const second = await server.watch(1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(errors).toEqual([]);
+    const again = new TypeError("network error again");
+    second.fail(again);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errors).toEqual([lost, again]);
+    await vi.advanceTimersByTimeAsync(200);
+    await server.watch(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([lost, again]);
+  });
+
+  it("holds the error again for a watch lost more than five seconds after the last loss", async () => {
+    const { server, errors, first } = await opened();
+    first.fail(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(100);
+    const second = await server.watch(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    second.fail(new TypeError("network error again"));
+    await vi.advanceTimersByTimeAsync(200);
+    await server.watch(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
+  });
+
+  it("drops the held error when stopped within the five seconds, also for the next start", async () => {
+    const { server, informer, errors, first } = await opened(slow);
+    first.fail(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(1000);
+    informer.stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(informer.connection).toEqual({ state: "stopped" });
+    server.lists.push(list("20", []));
+    await informer.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(errors).toEqual([]);
+  });
+
+  it("counts the five seconds in time the page runs, so a watch lost as the machine sleeps is no error", async () => {
+    const { server, errors, first } = await opened();
+    first.fail(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(0);
+    // The page stops running for a minute: the clock goes on, the timers do
+    // not. When it runs again, they fire late, and the next watch opens.
+    vi.setSystemTime(Date.now() + 60_000);
+    await vi.advanceTimersByTimeAsync(5000);
+    await server.watch(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
+  });
+
+  it("gives the page the five seconds again each time it stops running", async () => {
+    const { errors, first } = await opened(slow);
+    const lost = new TypeError("network error");
+    first.fail(lost);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(Date.now() + 60_000);
+    await vi.advanceTimersByTimeAsync(5000);
+    vi.setSystemTime(Date.now() + 60_000);
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(errors).toEqual([lost]);
+  });
+
+  it("ends the five seconds of a watch that opened again, also when the page did not run", async () => {
+    const { server, errors, first } = await opened();
+    first.fail(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(100);
+    const second = await server.watch(1);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(Date.now() + 60_000);
+    await vi.advanceTimersByTimeAsync(4900);
+    // A loss now is a loss of its own, held as the first one was.
+    second.fail(new TypeError("network error again"));
+    await vi.advanceTimersByTimeAsync(200);
+    await server.watch(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
+  });
+
+  it("reports no error when the next watch request is under way after five seconds", async () => {
+    const { server, informer, errors, first, control, held } = await opened();
+    control.next = "hold";
+    first.fail(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(errors).toEqual([]);
+    expect(informer.connection.state).toBe("reconnecting");
+    held().answer();
+    await server.watch(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(informer.connection).toEqual({ state: "open" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
+  });
+
+  it("reports the held error before the error of a request under way that fails after five seconds", async () => {
+    const { errors, first, control, held } = await opened();
+    control.next = "hold";
+    const lost = new TypeError("network error");
+    first.fail(lost);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(errors).toEqual([]);
+    const refused = new TypeError("connection refused");
+    held().refuse(refused);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errors).toEqual([lost, refused]);
+  });
+
+  it("holds the error of a later loss again once a request under way has opened", async () => {
+    const { server, errors, first, control, held } = await opened();
+    control.next = "hold";
+    first.fail(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    held().answer();
+    const second = await server.watch(1);
+    await vi.advanceTimersByTimeAsync(0);
+    second.fail(new TypeError("network error again"));
+    await vi.advanceTimersByTimeAsync(200);
+    held().answer();
+    await server.watch(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
+  });
+
+  it("reports nothing more when a connection listener stops it as the watch is lost", async () => {
+    const { server, informer, errors, first } = await opened(slow);
+    let restart = true;
+    informer.on("connection", ({ state }) => {
+      if (state === "reconnecting") {
+        informer.stop();
+        if (restart) {
+          restart = false;
+          server.lists.push(list("20", []));
+          void informer.start();
+        }
+      }
+    });
+    first.fail(new TypeError("network error"));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(errors).toEqual([]);
+  });
+
+  it("reports nothing more when an error listener stops it on the held error", async () => {
+    const { informer, errors, first, control } = await opened();
+    informer.on("error", () => informer.stop());
+    control.next = new TypeError("connection refused");
+    const lost = new TypeError("network error");
+    first.fail(lost);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([lost]);
+  });
+
+  it("reports no error when a connection listener stops it after an attempt failed", async () => {
+    vi.useFakeTimers();
+    const { server, informer, errors } = setup();
+    server.lists.push(new TypeError("Failed to fetch"));
+    informer.on("connection", (connection) => {
+      if (connection.state === "connecting" && connection.error !== undefined) {
+        informer.stop();
+      }
+    });
+    void informer.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(errors).toEqual([]);
+    expect(server.listRequests).toHaveLength(1);
   });
 });

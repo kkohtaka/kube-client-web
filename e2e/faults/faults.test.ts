@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, inject, it } from "vitest";
-import { commands } from "vitest/browser";
+import { commands, server } from "vitest/browser";
 import { ApiError, createClient } from "../../src/index.ts";
 import {
   client,
@@ -83,8 +83,9 @@ describe("an informer", () => {
       "the object created after the restart",
       90_000,
     );
-    // The outage was reported, and nothing was lost over it.
-    expect(errors.length).toBeGreaterThan(0);
+    // The outage was reported, though not by WebKit, which finds the dead
+    // watch only at its deadline and has a new one at once (#92).
+    expect(errors.length > 0 || server.browser === "webkit").toBe(true);
     // The watch was lost with an error, and a new one is open.
     expect(states).toContain("lost");
     await eventually(() => informer.connection.state === "open", "a watch open again");

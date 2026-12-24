@@ -225,12 +225,14 @@ export async function* watchOnce<T extends KubeObject>(
 
 /**
  * Keeps a watch running across connections, resuming each one from the last
- * version seen. Ends only by throwing.
+ * version seen. Ends only by throwing. `onRequest` is called each time a
+ * connection is about to be requested; only the informer uses it.
  */
 export async function* watchWithReconnect<T extends KubeObject>(
   client: KubeClient,
   path: string,
   options: Omit<ReconnectingWatchOptions, "namespace">,
+  onRequest?: () => void,
 ): AsyncGenerator<WatchEvent<T>, void, undefined> {
   const {
     backoff: backoffOptions,
@@ -264,6 +266,7 @@ export async function* watchWithReconnect<T extends KubeObject>(
       let failed = false;
       const returned = returns.signal;
       try {
+        onRequest?.();
         const events = watchOnce<T>(
           client,
           path,

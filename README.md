@@ -194,9 +194,11 @@ informer.connection; // the same, to read at any time
 - `open`: the server has answered a watch request, and changes arrive as
   they happen. A server that cannot resume from the version asked for says
   so right after, in the watch itself, and the state is `reconnecting` then.
-  The API server answers at once, but a proxy in between may hold the
-  answer back until the first event, as Node's `http` does unless told to
-  flush, and `open` then comes as late as that.
+  The API server answers at once, but `open` can come as late as the first
+  event or bookmark, about once a minute for a watch that resumes from a
+  version: Firefox and WebKit (Safari) hand a response to the page only
+  with the first piece of its body, and a proxy in between may hold the
+  answer back until then, as Node's `http` does unless told to flush.
 - `reconnecting`: the open watch was lost and is being replaced, by a new
   watch or a new list. `connection.error` says why; it is `undefined` when
   the server ended the watch normally, as it does every five to ten minutes,
@@ -207,7 +209,18 @@ informer.connection; // the same, to read at any time
   error, until a watch opens.
 - `stopped`: not started, or stopped.
 
-A lost watch is still reported as an `error` too, as before.
+A watch that was open and is lost is reported as an `error` only if the
+informer cannot replace it within five seconds: browsers cut open watches
+around a sleep, and the informer has a new watch at once, with nothing
+missed. A new watch request still under way at the end of the five seconds
+counts as a replacement, since Firefox and WebKit hand over its answer only
+with its first event; if it fails later, the error of the lost watch is
+reported then, before its own. With neither, the error comes at the end of
+the five seconds, once. A further failure within them is reported at once,
+with the error of the lost watch before it, so a connection that keeps
+failing is never hidden. The five seconds count only while the page runs: a
+watch lost as the machine goes to sleep gets them after it wakes. Any other
+failure is reported at once, and after `stop()` nothing more is.
 
 ### Shared informers
 
@@ -494,10 +507,12 @@ When the machine goes to sleep, browsers treat an open watch differently. On
 Linux, in the tests described under [Browser support](#browser-support),
 where the API server slept for twenty seconds along with the browser:
 Chromium fails the watch as the machine goes to sleep, so the informer
-reports an `error` at once and has a new watch the moment the machine runs
+reports `reconnecting` at once and has a new watch the moment the machine runs
 again. Firefox keeps the watch through the sleep, and a change made after
 waking arrives over it; about six seconds after waking Firefox fails it
-itself, and the informer reports one `error` and replaces the watch at once.
+itself, and the informer requests a new watch at once. In neither is an
+`error` reported: the new watch opens, or in Firefox is still being
+requested, five seconds after the page runs again.
 Chrome on macOS fails the watch as Chromium does on Linux; Firefox and
 Safari on macOS have not been checked.
 
