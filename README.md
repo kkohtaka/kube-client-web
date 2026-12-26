@@ -446,7 +446,12 @@ changes, a sleeping laptop and API server restarts.
   still open 30 seconds past that (`closeGraceMs`) is given up and replaced.
   Informers always set it (`watchTimeoutSeconds`, five to ten minutes by
   default). To find out sooner, set `idleTimeoutMs`; the API server normally
-  sends a bookmark about once a minute.
+  sends a bookmark about once a minute. Keep `idleTimeoutMs` above that: in
+  Firefox, and in WebKit over HTTP/2, a quiet watch sends nothing the page
+  sees before its first bookmark, so with less every such watch fails again
+  and again. An informer then reports these losses as no `error`, since each
+  new watch opens within the five seconds, although its `connection` keeps
+  changing between `open` and `reconnecting`.
 - **Background tabs** get less time to run, down to none at all. See
   [In a background tab](#in-a-background-tab).
 - **Many watches** are fine. The API server speaks HTTP/2, so they share one
