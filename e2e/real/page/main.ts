@@ -47,6 +47,8 @@ const client = createClient({
   baseUrl: `${location.origin}/k8s`,
   fetch: (input, init) => {
     if (init?.method === undefined || init.method === "GET") {
+      // The informer lists in pages of 500, so a list of one object is the
+      // one that confirms a watch open.
       const query = new URL(String(input)).searchParams;
       const type =
         query.get("watch") === "true" ? "watch" : query.get("limit") === "1" ? "confirm" : "list";
