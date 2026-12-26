@@ -47,8 +47,10 @@ const client = createClient({
   baseUrl: `${location.origin}/k8s`,
   fetch: (input, init) => {
     if (init?.method === undefined || init.method === "GET") {
-      const watch = new URL(String(input)).searchParams.get("watch") === "true";
-      note({ at: Date.now(), type: watch ? "watch" : "list" });
+      const query = new URL(String(input)).searchParams;
+      const type =
+        query.get("watch") === "true" ? "watch" : query.get("limit") === "1" ? "confirm" : "list";
+      note({ at: Date.now(), type });
     }
     return fetch(input, init);
   },

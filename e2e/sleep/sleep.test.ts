@@ -242,6 +242,9 @@ describe("an informer while the machine sleeps and wakes", () => {
     expect(states.at(-1)?.state).toBe("open");
     expect(at(states, -1)).toBeGreaterThan(at(lost, -1));
     expect(at(states, -1)).toBeLessThanOrEqual(wokeAt + 1000);
+    // Chromium hands over the answer to a watch at once, so no list confirms
+    // it open.
+    expect(of(record, "confirm")).toEqual([]);
     // The new watch opened within five seconds of the page running again, so
     // the lost one is no error. (Seen: no retry before the freeze, which
     // would fail and be reported.)
@@ -264,10 +267,15 @@ describe("an informer while the machine sleeps and wakes", () => {
     expect(watches).toHaveLength(2);
     expect(at(watches, 1)).toBeGreaterThan(at(states, 2));
     expect(at(watches, 1)).toBeLessThan(at(states, 2) + 2000);
-    // Firefox tells of the new watch only with its first event or bookmark,
-    // which may come after the record is read (seen: not by then), so it may
-    // or may not be open yet.
-    expect(states.slice(3).map((c) => c.state)).toEqual(states.length > 3 ? ["open"] : []);
+    // Firefox hands over the answer to the new watch only with its first
+    // event or bookmark, which had not come when the record was read. The
+    // informer confirms the watch open with a list after a second instead,
+    // so it says the new watch is open within seconds of the loss.
+    expect(states.map((c) => c.state)).toEqual(["connecting", "open", "reconnecting", "open"]);
+    const confirms = of(record, "confirm").filter((c) => c.at > at(watches, 1));
+    expect(at(confirms, 0)).toBeGreaterThan(at(watches, 1) + 900);
+    expect(at(states, 3)).toBeGreaterThan(at(confirms, 0));
+    expect(at(states, 3)).toBeLessThan(at(confirms, 0) + 1000);
     // Its request was still under way five seconds after the loss, so the
     // lost watch is no error.
     expect(of(record, "error")).toEqual([]);
