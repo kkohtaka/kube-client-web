@@ -528,9 +528,11 @@ Chromium fails the watch as the machine goes to sleep, so the informer
 reports `reconnecting` at once and has a new watch the moment the machine runs
 again. Firefox keeps the watch through the sleep, and a change made after
 waking arrives over it; about six seconds after waking Firefox fails it
-itself, and the informer requests a new watch at once. In neither is an
-`error` reported: the new watch opens, or in Firefox is still being
-requested, five seconds after the page runs again.
+itself, and the informer requests a new watch at once. Firefox holds back
+the answer to that watch until its first event, so the informer confirms it
+with a list of one object and reports it `open` about a second after the
+request. In neither is an `error` reported: the new watch is open within
+five seconds of the page running again.
 Chrome on macOS fails the watch as Chromium does on Linux; Firefox and
 Safari on macOS have not been checked.
 

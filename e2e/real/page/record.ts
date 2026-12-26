@@ -7,8 +7,12 @@ export type Entry =
   | { at: number; type: "visibility"; state: DocumentVisibilityState }
   /** A timer that was due every `tickMs` fired `ms` after the one before. */
   | { at: number; type: "gap"; ms: number }
-  /** A list or watch request for ConfigMaps left the page. */
-  | { at: number; type: "list" | "watch" }
+  /**
+   * A list or watch request for ConfigMaps left the page. `confirm` is the
+   * list of one object (`limit=1`) with which the informer confirms a watch
+   * open whose answer the browser holds back.
+   */
+  | { at: number; type: "list" | "watch" | "confirm" }
   | { at: number; type: "synced" }
   | { at: number; type: "add" | "update" | "delete"; name: string }
   | { at: number; type: "error"; message: string }
