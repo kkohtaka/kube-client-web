@@ -84,7 +84,12 @@ function stall(ms: number): void {
   }
 }
 
-/** A client that counts its list and watch requests for ConfigMaps. */
+/**
+ * A client that counts its list and watch requests for ConfigMaps. The list
+ * of one object (`limit=1`) with which the informer confirms a watch open
+ * whose answer the browser holds back is not counted: it goes out only when
+ * the answer takes a second, so whether it does depends on timing.
+ */
 function countingClient(): {
   resource: ResourceClient<ConfigMap>;
   requests: { list: number; watch: number };
@@ -95,7 +100,8 @@ function countingClient(): {
     token: inject("token"),
     fetch: (input, init) => {
       const url = new URL(String(input));
-      if (init?.method === undefined || init.method === "GET") {
+      const confirmation = url.searchParams.get("limit") === "1";
+      if ((init?.method === undefined || init.method === "GET") && !confirmation) {
         requests[url.searchParams.get("watch") === "true" ? "watch" : "list"] += 1;
       }
       return fetch(input, init);
