@@ -8,6 +8,8 @@ import { pageReturns } from "./visibility.ts";
 const TIMER_LATE_MS = 2000;
 /** How long a page that did not run gets to read what its connection holds. */
 const CATCH_UP_MS = 2000;
+/** How long a watch request goes unanswered before its open is confirmed another way. */
+const CONFIRM_OPEN_AFTER_MS = 1000;
 
 /** One change reported by a watch. */
 export type WatchEvent<T> =
@@ -69,8 +71,14 @@ export interface ReconnectingWatchOptions extends WatchOptions {
   /** Called each time the connection ended and the watch is about to reconnect. */
   onReconnect?: ((info: ReconnectInfo) => void) | undefined;
   /**
-   * Called each time a connection opens: the server has answered the request
-   * and its events can follow.
+   * Called each time a connection opens, at most once per connection: the
+   * server has answered the request and its events can follow. Firefox, and
+   * WebKit over HTTP/2, hand over that answer only with the first event, which
+   * for a quiet watch can take a minute. So when the answer has not come
+   * within a second, the watch sends one request for a single object of the
+   * same collection (`limit=1`), and any answer to it from the server, an
+   * error status included, opens the connection, unless the watch request
+   * has failed by then.
    */
   onOpen?: (() => void) | undefined;
   /**
@@ -265,13 +273,40 @@ export async function* watchWithReconnect<T extends KubeObject>(
       let failure: unknown;
       let failed = false;
       const returned = returns.signal;
+      // Ending the connection from outside is only needed when onOpen throws
+      // while the confirmation is answered.
+      const connection = new AbortController();
+      let open = false;
+      const openOnce = (): void => {
+        if (!open) {
+          open = true;
+          opened();
+        }
+      };
+      let cancelConfirmation: (() => void) | undefined;
       try {
         onRequest?.();
+        if (onOpen) {
+          cancelConfirmation = confirmOpen(client, path, orReturned(returned), () => {
+            try {
+              openOnce();
+            } catch {
+              connection.abort();
+            }
+          });
+        }
         const events = watchOnce<T>(
           client,
           path,
-          { ...watchOptions, resourceVersion, signal: orReturned(returned) },
-          opened,
+          {
+            ...watchOptions,
+            resourceVersion,
+            signal: AbortSignal.any([orReturned(returned), connection.signal]),
+          },
+          () => {
+            cancelConfirmation?.();
+            openOnce();
+          },
         );
         for await (const event of events) {
           progressed = true;
@@ -297,6 +332,8 @@ export async function* watchWithReconnect<T extends KubeObject>(
         }
         failure = error;
         failed = true;
+      } finally {
+        cancelConfirmation?.();
       }
 
       // A connection that delivered events and was then closed by the server is
@@ -318,6 +355,43 @@ export async function* watchWithReconnect<T extends KubeObject>(
   } finally {
     returns.stop();
   }
+}
+
+/**
+ * Sends one request for a single object of the watched collection once the
+ * watch request has gone unanswered for {@link CONFIRM_OPEN_AFTER_MS}, and
+ * calls `confirmed` if the server answers it with any status before the
+ * returned function is called. The request goes the same way, with the same
+ * credentials, as the watch request, so an answer to it shows that the watch
+ * request reached the server too. Its body is not read. Without an answer
+ * nothing is called: time alone opens nothing.
+ */
+function confirmOpen(
+  client: KubeClient,
+  path: string,
+  signal: AbortSignal,
+  confirmed: () => void,
+): () => void {
+  const cancel = new AbortController();
+  const requestSignal = AbortSignal.any([signal, cancel.signal]);
+  const timer = setTimeout(() => {
+    client.fetchResponse({ path, query: { limit: 1 }, signal: requestSignal }).then(
+      () => answered(true),
+      // Any status, a refusal included, is an answer from the server;
+      // everything else is no answer.
+      (error: unknown) => answered(error instanceof ApiError),
+    );
+  }, CONFIRM_OPEN_AFTER_MS);
+  const answered = (byServer: boolean): void => {
+    if (byServer && !requestSignal.aborted) {
+      confirmed();
+    }
+    cancel.abort();
+  };
+  return () => {
+    clearTimeout(timer);
+    cancel.abort();
+  };
 }
 
 function parseEvent<T>(line: string): WatchEvent<T> {
