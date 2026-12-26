@@ -57,7 +57,7 @@ concurrency:
 jobs:
   review:
     name: Review
-    uses: kkohtaka/spec-review/.github/workflows/review.yaml@22068ae61365c8e96656dce49e70901e00e06563 # v0.2.0
+    uses: kkohtaka/spec-review/.github/workflows/review.yaml@c1c3c09bb48ae7406d47092c96dbbac27bf058d1 # v0.4.0
     # The union of what the jobs of the called workflow need. Each of them
     # narrows its token: the job that runs the agent can only read, and only
     # the job that writes the result gets contents: write.
