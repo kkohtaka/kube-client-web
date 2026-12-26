@@ -532,7 +532,8 @@ itself, and the informer requests a new watch at once. Firefox holds back
 the answer to that watch until its first event, so the informer confirms it
 with a list of one object and reports it `open` about a second after the
 request. In neither is an `error` reported: the new watch is open within
-five seconds of the page running again.
+five seconds of the loss, which in Chromium counts from when the page runs
+again.
 Chrome on macOS fails the watch as Chromium does on Linux; Firefox and
 Safari on macOS have not been checked.
 

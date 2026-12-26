@@ -243,8 +243,8 @@ describe("an informer while the machine sleeps and wakes", () => {
     expect(at(states, -1)).toBeGreaterThan(at(lost, -1));
     expect(at(states, -1)).toBeLessThanOrEqual(wokeAt + 1000);
     // Chromium hands over the answer to a watch at once, so no list confirms
-    // it open.
-    expect(of(record, "confirm")).toEqual([]);
+    // the new one open.
+    expect(of(record, "confirm").filter((c) => c.at > at(lost, -1))).toEqual([]);
     // The new watch opened within five seconds of the page running again, so
     // the lost one is no error. (Seen: no retry before the freeze, which
     // would fail and be reported.)
@@ -274,10 +274,12 @@ describe("an informer while the machine sleeps and wakes", () => {
     expect(states.map((c) => c.state)).toEqual(["connecting", "open", "reconnecting", "open"]);
     const confirms = of(record, "confirm").filter((c) => c.at > at(watches, 1));
     expect(at(confirms, 0)).toBeGreaterThan(at(watches, 1) + 900);
+    expect(at(confirms, 0)).toBeLessThan(at(watches, 1) + 2000);
     expect(at(states, 3)).toBeGreaterThan(at(confirms, 0));
     expect(at(states, 3)).toBeLessThan(at(confirms, 0) + 1000);
-    // Its request was still under way five seconds after the loss, so the
-    // lost watch is no error.
+    // The new watch was open within five seconds of the loss, so the lost
+    // watch is no error.
+    expect(at(states, 3)).toBeLessThan(at(states, 2) + 5000);
     expect(of(record, "error")).toEqual([]);
   });
 });
