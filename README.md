@@ -110,8 +110,10 @@ for await (const event of configMaps.watch({
 
 `watchWithReconnect` keeps going: when a connection closes or fails it connects
 again from the last version it saw, waiting longer after repeated failures.
-`onReconnect` is called each time a connection ended, and `onOpen` each time
-the server has answered a new one. What either throws ends the watch. It
+`onReconnect` is called each time a connection ended, and `onOpen` once for
+each new connection the server has answered (see `open` under
+[Informers](#informers) for how that is told in Firefox and WebKit). What
+either throws ends the watch. It
 only ends by throwing, either because `signal` aborted or because the server
 gave an answer that retrying cannot change. The one to expect is 410 Gone: the
 version to resume from is too old, and the caller has to list again.
@@ -194,11 +196,22 @@ informer.connection; // the same, to read at any time
 - `open`: the server has answered a watch request, and changes arrive as
   they happen. A server that cannot resume from the version asked for says
   so right after, in the watch itself, and the state is `reconnecting` then.
-  The API server answers at once, but `open` can come as late as the first
-  event or bookmark, about once a minute for a watch that resumes from a
-  version: Firefox and WebKit (Safari) hand a response to the page only
-  with the first piece of its body, and a proxy in between may hold the
-  answer back until then, as Node's `http` does unless told to flush.
+  The API server answers at once, but Firefox, and WebKit over HTTP/2, hand
+  the answer to the page only with the first piece of its body: the first
+  event or bookmark, about a minute later for a quiet watch that resumes
+  from a version. A proxy in between may hold the answer back the same way,
+  as Node's `http` does unless told to flush. So when a watch request has had
+  no answer for a second, the informer asks the API server for one object of
+  the same collection (`limit=1`), the same way and with the same token, and
+  does not read the answer. Any answer to it, a refusal included, while the
+  watch request has not failed, makes the state `open`. Without an answer
+  `open` waits for the watch's own; time alone never makes it `open`. This
+  extra list shows in the browser's network tab and in the API server's
+  audit log whenever a watch request goes a second without an answer: about
+  once per watch connection in Firefox and in WebKit over HTTP/2, so every
+  five to ten minutes and on each new attempt while reconnecting, and in any
+  browser behind a proxy that holds the answer back. `onOpen` of `watchWithReconnect`
+  works the same way, and only a watch with `onOpen` sends it.
 - `reconnecting`: the open watch was lost and is being replaced, by a new
   watch or a new list. `connection.error` says why; it is `undefined` when
   the server ended the watch normally, as it does every five to ten minutes,
@@ -213,8 +226,8 @@ A watch that was open and is lost is reported as an `error` only if the
 informer cannot replace it within five seconds: browsers cut open watches
 around a sleep, and the informer has a new watch at once, with nothing
 missed. A new watch request still under way at the end of the five seconds
-counts as a replacement, since Firefox and WebKit hand over its answer only
-with its first event; if it fails later, the error of the lost watch is
+counts as a replacement, since its answer may not have been handed over yet
+(see `open` above); if it fails later, the error of the lost watch is
 reported then, before its own. With neither, the error comes at the end of
 the five seconds, once. A further failure within them is reported at once,
 with the error of the lost watch before it, so a connection that keeps
@@ -573,6 +586,15 @@ browser discarded, phones, and pauses so long that the version a watch had
 reached is gone. The demo reaches the API server through a development server over
 HTTP/1.1; a page that talks to the API server directly was not checked by
 hand.
+
+How long the browser holds back the answer to a watch request was measured in
+Playwright's builds for Linux in December 2026, for a quiet watch that resumes
+from a version, against API server v1.37: Chromium hands it over after a few
+milliseconds; Firefox only with the first event or bookmark, about a minute
+later, over HTTP/1.1 and HTTP/2; WebKit the same over HTTP/2, but after a few
+milliseconds over HTTP/1.1. The informer tells `open` without waiting for it
+(see `open` under [Informers](#informers)), which the tests check in all three
+browsers. Safari itself has not been checked yet.
 
 One difference shows in WebKit, at least in the Linux build the tests use: a
 request the API server does not authenticate (no token, or one it rejects)

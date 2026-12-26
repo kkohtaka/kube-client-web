@@ -109,6 +109,35 @@ describe("informers in the browser", () => {
     expect(states.filter((c) => c.state === "reconnecting" && c.error !== undefined)).toEqual([]);
   });
 
+  it("is open again within five seconds after the server ends a quiet watch", async () => {
+    const { labelSelector } = isolate();
+    // Nothing is selected, and ten seconds is long enough that the watch that
+    // replaces the first one sends nothing for more than five seconds, not
+    // even the bookmark the API server sends shortly before a watch ends.
+    // Firefox, and WebKit over HTTP/2, would report it open only then.
+    const informer = client()
+      .resource(configMaps)
+      .informer({ namespace, labelSelector, watchTimeoutSeconds: 10 });
+    cleanups.push(() => informer.stop());
+    const errors: unknown[] = [];
+    informer.on("error", (error) => errors.push(error));
+    const states: { state: string; at: number }[] = [];
+    informer.on("connection", ({ state }) => states.push({ state, at: performance.now() }));
+    await informer.start();
+
+    await eventually(
+      () => states.some(({ state }) => state === "reconnecting"),
+      "the server to end the first watch",
+      20_000,
+    );
+    const lost = states.findIndex(({ state }) => state === "reconnecting");
+    await eventually(() => states.length > lost + 1, "the next connection state", 10_000);
+    const [ended, reopened] = [states[lost], states[lost + 1]];
+    expect(reopened?.state).toBe("open");
+    expect((reopened?.at ?? 0) - (ended?.at ?? 0)).toBeLessThan(5000);
+    expect(errors).toEqual([]);
+  }, 40_000);
+
   it("reports what changed while it was stopped", async () => {
     const resource = client().resource(configMaps);
     const { labels, labelSelector } = isolate();

@@ -1002,3 +1002,248 @@ describe("onOpen of watchWithReconnect", () => {
     expect(onReconnect).not.toHaveBeenCalled();
   });
 });
+
+describe("confirming the open of a watch whose answer is slow", () => {
+  const backoff = { initialDelayMs: 100, maxDelayMs: 400, jitter: 0 };
+
+  /** One request whose answer the test decides. */
+  interface Pending {
+    url: URL;
+    signal: AbortSignal;
+    answer(response: Response): void;
+    fail(error: unknown): void;
+  }
+
+  /**
+   * A `fetch` that answers nothing by itself, as Firefox does for a quiet
+   * watch: each request waits until the test answers it, or fails once its
+   * signal aborts.
+   */
+  function slowServer(): { watches: Pending[]; confirmations: Pending[]; fetch: typeof fetch } {
+    const watches: Pending[] = [];
+    const confirmations: Pending[] = [];
+    const fetch: typeof globalThis.fetch = (input, init) =>
+      new Promise<Response>((resolve, reject) => {
+        const url = new URL(String(input));
+        const signal = init?.signal ?? new AbortController().signal;
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        const pending = { url, signal, answer: resolve, fail: reject };
+        (url.searchParams.get("watch") === "true" ? watches : confirmations).push(pending);
+      });
+    return { watches, confirmations, fetch };
+  }
+
+  function slowSetup(): ReturnType<typeof slowServer> & { resource: ResourceClient<ConfigMap> } {
+    const server = slowServer();
+    const resource = createClient({
+      baseUrl: "https://k8s.example.test",
+      token: "abc",
+      fetch: server.fetch,
+    }).resource(configMaps);
+    return { ...server, resource };
+  }
+
+  /** A watch body that stays open until the test closes it. */
+  function stream(): { response: Response; send(event: unknown): void } {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+      },
+    });
+    return {
+      response: new Response(body, { status: 200 }),
+      send: (event) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify(event)}\n`)),
+    };
+  }
+
+  it("asks for one object of the collection after a second, and its answer opens the connection once", async () => {
+    vi.useFakeTimers();
+    const { watches, confirmations, resource } = slowSetup();
+    const onOpen = vi.fn();
+    const events = resource.watchWithReconnect({
+      namespace: "default",
+      labelSelector: "app=web",
+      resourceVersion: "5",
+      backoff,
+      onOpen,
+    });
+    const first = events.next();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(watches).toHaveLength(1);
+    expect(confirmations).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(confirmations).toHaveLength(1);
+    const confirmation = confirmations[0] as Pending;
+    expect(confirmation.url.pathname).toBe("/api/v1/namespaces/default/configmaps");
+    expect([...confirmation.url.searchParams]).toEqual([["limit", "1"]]);
+    expect(onOpen).not.toHaveBeenCalled();
+
+    confirmation.answer(new Response('{"kind":"ConfigMapList","items":[]}', { status: 200 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    // Its body is not read.
+    expect(confirmation.signal.aborted).toBe(true);
+
+    // The watch's own answer comes later and opens nothing more.
+    const watch = stream();
+    (watches[0] as Pending).answer(watch.response);
+    watch.send(bookmark("6"));
+    await first;
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(confirmations).toHaveLength(1);
+    await events.return();
+  });
+
+  it("takes a refusal of the confirmation for an answer", async () => {
+    vi.useFakeTimers();
+    const { confirmations, resource } = slowSetup();
+    const onOpen = vi.fn();
+    const abort = new AbortController();
+    const events = resource.watchWithReconnect({ backoff, onOpen, signal: abort.signal });
+    void events.next().catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1000);
+    (confirmations[0] as Pending).answer(status(403, "Forbidden"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    abort.abort();
+  });
+
+  it("leaves the open to the watch's own answer when the confirmation gets none", async () => {
+    vi.useFakeTimers();
+    const { watches, confirmations, resource } = slowSetup();
+    const onOpen = vi.fn();
+    const events = resource.watchWithReconnect({ backoff, onOpen });
+    const first = events.next();
+    await vi.advanceTimersByTimeAsync(1000);
+    (confirmations[0] as Pending).fail(new TypeError("Failed to fetch"));
+    // Time alone opens nothing, and no second confirmation is sent.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(confirmations).toHaveLength(1);
+
+    const watch = stream();
+    (watches[0] as Pending).answer(watch.response);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    watch.send(bookmark("6"));
+    await first;
+    await events.return();
+  });
+
+  it("does not open a connection whose watch request failed first", async () => {
+    vi.useFakeTimers();
+    const { watches, confirmations, resource } = slowSetup();
+    const onOpen = vi.fn();
+    const onReconnect = vi.fn();
+    const abort = new AbortController();
+    const events = resource.watchWithReconnect({
+      backoff,
+      onOpen,
+      onReconnect,
+      signal: abort.signal,
+    });
+    void events.next().catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1000);
+    const confirmation = confirmations[0] as Pending;
+    // The confirmation is refused, but the refusal is still being read, as a
+    // real fetch body is until its request is aborted.
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const refusal = new ReadableStream<Uint8Array>({
+      start(c) {
+        body = c;
+      },
+    });
+    confirmation.signal.addEventListener("abort", () => body.error(confirmation.signal.reason));
+    confirmation.answer(new Response(refusal, { status: 403 }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    (watches[0] as Pending).fail(new TypeError("Failed to fetch"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(confirmation.signal.aborted).toBe(true);
+    // The refusal is complete only now, and is not taken.
+    expect(onOpen).not.toHaveBeenCalled();
+    abort.abort();
+  });
+
+  it("aborts the confirmation when the watch is stopped", async () => {
+    vi.useFakeTimers();
+    const { confirmations, resource } = slowSetup();
+    const onOpen = vi.fn();
+    const abort = new AbortController();
+    const events = resource.watchWithReconnect({ backoff, onOpen, signal: abort.signal });
+    const first = events.next();
+    first.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1000);
+    abort.abort();
+    await expect(first).rejects.toBeDefined();
+    expect((confirmations[0] as Pending).signal.aborted).toBe(true);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("sends no confirmation when the watch is stopped within the second", async () => {
+    vi.useFakeTimers();
+    const { confirmations, resource } = slowSetup();
+    const abort = new AbortController();
+    const events = resource.watchWithReconnect({ backoff, onOpen: vi.fn(), signal: abort.signal });
+    const first = events.next();
+    first.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(500);
+    abort.abort();
+    await expect(first).rejects.toBeDefined();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(confirmations).toHaveLength(0);
+  });
+
+  it("sends no confirmation when the watch is answered within a second", async () => {
+    vi.useFakeTimers();
+    const { watches, confirmations, resource } = slowSetup();
+    const onOpen = vi.fn();
+    const events = resource.watchWithReconnect({ backoff, onOpen });
+    const first = events.next();
+    await vi.advanceTimersByTimeAsync(999);
+    const watch = stream();
+    (watches[0] as Pending).answer(watch.response);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(confirmations).toHaveLength(0);
+    watch.send(bookmark("6"));
+    await first;
+    await events.return();
+  });
+
+  it("sends no confirmation without onOpen", async () => {
+    vi.useFakeTimers();
+    const { confirmations, resource } = slowSetup();
+    const abort = new AbortController();
+    const events = resource.watchWithReconnect({ backoff, signal: abort.signal });
+    void events.next().catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(confirmations).toHaveLength(0);
+    abort.abort();
+  });
+
+  it("ends the watch with what onOpen throws when the confirmation is answered", async () => {
+    vi.useFakeTimers();
+    const { watches, confirmations, resource } = slowSetup();
+    const bug = new Error("bug");
+    const onReconnect = vi.fn();
+    const events = resource.watchWithReconnect({
+      backoff,
+      onReconnect,
+      onOpen: () => {
+        throw bug;
+      },
+    });
+    const first = events.next();
+    first.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1000);
+    (confirmations[0] as Pending).answer(new Response("{}", { status: 200 }));
+    await expect(first).rejects.toBe(bug);
+    expect((watches[0] as Pending).signal.aborted).toBe(true);
+    expect(watches).toHaveLength(1);
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
+});
