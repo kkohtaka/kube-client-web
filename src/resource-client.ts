@@ -109,21 +109,24 @@ const patchContentTypes: Record<PatchType, string> = {
 
 /**
  * {@link ResourceClient.watchWithReconnect} with a callback for each
- * connection it requests. For the informer only; not part of the package.
+ * connection it requests and one for each answer to a watch request itself.
+ * For the informer only; not part of the package.
  * @internal
  */
 export let reconnectingWatch: <T extends KubeObject>(
   resource: ResourceClient<T>,
   options: ReconnectingWatchOptions,
   onRequest: () => void,
+  onAnswer: () => void,
 ) => AsyncGenerator<WatchEvent<T>, void, undefined>;
 
 /** Typed operations on one resource. Obtain one from {@link KubeClient.resource}. */
 export class ResourceClient<T extends KubeObject> {
   static {
-    reconnectingWatch = (resource, options, onRequest) => {
+    reconnectingWatch = (resource, options, onRequest, onAnswer) => {
       const { namespace, ...rest } = options;
-      return watchWithReconnect(resource.#client, resource.#path({ namespace }), rest, onRequest);
+      const path = resource.#path({ namespace });
+      return watchWithReconnect(resource.#client, path, rest, onRequest, onAnswer);
     };
   }
 

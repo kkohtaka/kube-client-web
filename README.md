@@ -231,7 +231,10 @@ counts as a replacement, since its answer may not have been handed over yet
 reported then, before its own. With neither, the error comes at the end of
 the five seconds, once. A further failure within them is reported at once,
 with the error of the lost watch before it, so a connection that keeps
-failing is never hidden. The five seconds count only while the page runs: a
+failing is never hidden. A watch that only the list of one object made
+`open` (see `open` above) counts as a request under way, not as a watch that
+was open, until its own answer arrives: if it fails before, that is a failed
+attempt, reported at once. The five seconds count only while the page runs: a
 watch lost as the machine goes to sleep gets them after it wakes. Any other
 failure is reported at once, and after `stop()` nothing more is.
 
@@ -449,9 +452,10 @@ changes, a sleeping laptop and API server restarts.
   sends a bookmark about once a minute. Keep `idleTimeoutMs` above that: in
   Firefox, and in WebKit over HTTP/2, a quiet watch sends nothing the page
   sees before its first bookmark, so with less every such watch fails again
-  and again. An informer then reports these losses as no `error`, since each
-  new watch opens within the five seconds, although its `connection` keeps
-  changing between `open` and `reconnecting`.
+  and again. An informer reports each of these failures as an `error`, at
+  once, while its `connection` keeps changing between `open` and
+  `reconnecting`: such a watch was `open` only by the list of one object,
+  and its own answer never came.
 - **Background tabs** get less time to run, down to none at all. See
   [In a background tab](#in-a-background-tab).
 - **Many watches** are fine. The API server speaks HTTP/2, so they share one
