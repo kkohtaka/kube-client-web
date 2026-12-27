@@ -122,9 +122,12 @@ interface Recovery {
   timer?: ReturnType<typeof setTimeout> | undefined;
   /** The error of the lost watch, until it is reported. */
   held?: { error: unknown } | undefined;
-  /** Whether a watch opened again since: the held error is then reported only with a later failure. */
+  /**
+   * Whether a watch request has had its own answer since: the held error is
+   * then reported only with a later failure. A confirmation is not enough.
+   */
   reopened: boolean;
-  /** Whether a watch request is under way that has neither opened nor failed yet. */
+  /** Whether a watch request is under way that has neither had its own answer nor failed yet. */
   requested: boolean;
   /** Whether the five seconds are over, and only the request under way is awaited. */
   over: boolean;
