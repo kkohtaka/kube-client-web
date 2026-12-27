@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { fakePage } from "./fake-page.ts";
-import { fakeServer } from "./fake-server.ts";
-import { createClient, defineResource, type Informer, type InformerOptions } from "./index.ts";
+import { fakeServer, type Watch } from "./fake-server.ts";
+import {
+  createClient,
+  defineResource,
+  type Informer,
+  type InformerOptions,
+  WatchTimeoutError,
+} from "./index.ts";
 import type { KubeObject } from "./types.ts";
 
 interface ConfigMap extends KubeObject {
@@ -1039,5 +1045,131 @@ describe("Informer, when an open watch is lost", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(errors).toEqual([]);
     expect(server.listRequests).toHaveLength(1);
+  });
+});
+
+describe("Informer, when a watch opened only by its confirmation is lost", () => {
+  /**
+   * Starts an informer whose watch requests get no answer until the test
+   * answers them, as in Firefox, and WebKit over HTTP/2, before a quiet
+   * watch's first bookmark. Lists, the confirmation of a watch included, are
+   * answered from `server.lists`. The first watch is opened by its
+   * confirmation.
+   */
+  async function unanswered(options: InformerOptions = {}) {
+    vi.useFakeTimers();
+    const server = fakeServer();
+    const requests: { answer: () => Promise<Watch>; refuse: (error: unknown) => void }[] = [];
+    const informer = createClient({
+      baseUrl: "https://k8s.example.test",
+      fetch: async (input, init) => {
+        if (!String(input).includes("watch=true")) {
+          return server.fetch(input, init);
+        }
+        return new Promise((resolve, reject) => {
+          requests.push({
+            answer: async () => {
+              const index = server.watches.length;
+              resolve(server.fetch(input, init));
+              const watch = await server.watch(index);
+              await vi.advanceTimersByTimeAsync(0);
+              return watch;
+            },
+            refuse: reject,
+          });
+        });
+      },
+    })
+      .resource(configMaps)
+      .informer({ namespace: "default", backoff, ...options });
+    running.push(informer);
+    const errors: unknown[] = [];
+    informer.on("error", (error) => errors.push(error));
+    server.lists.push(list("10", []));
+    await informer.start();
+    const request = (index: number) => requests[index] ?? expect.fail(`no watch request ${index}`);
+    /** Answers the confirmation of the next watch request, and lets its second pass. */
+    const confirm = async (ms = 1000) => {
+      server.lists.push(list("10", []));
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+    await confirm();
+    expect(informer.connection).toEqual({ state: "open" });
+    expect(requests).toHaveLength(1);
+    return { server, informer, errors, request, confirm };
+  }
+
+  it("reports each failure when idleTimeoutMs ends every watch before its answer", async () => {
+    const { informer, errors, confirm } = await unanswered({ idleTimeoutMs: 30_000 });
+    await vi.advanceTimersByTimeAsync(28_999);
+    expect(errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    // A failed attempt: reported at once, not held for the five seconds.
+    expect(errors).toEqual([expect.any(WatchTimeoutError)]);
+    expect(informer.connection).toEqual({
+      state: "reconnecting",
+      error: expect.any(WatchTimeoutError),
+    });
+    // The next watch is confirmed open again, which drops nothing.
+    await confirm(100 + 1000);
+    expect(informer.connection).toEqual({ state: "open" });
+    await vi.advanceTimersByTimeAsync(28_999);
+    expect(errors).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(errors).toEqual([expect.any(WatchTimeoutError), expect.any(WatchTimeoutError)]);
+  });
+
+  it("reports the held error before that of a confirmed watch that fails after five seconds", async () => {
+    const { informer, errors, request, confirm } = await unanswered();
+    const first = await request(0).answer();
+    const lost = new TypeError("network error");
+    first.fail(lost);
+    await confirm(100 + 1000);
+    expect(informer.connection).toEqual({ state: "open" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(errors).toEqual([]);
+    const refused = new TypeError("connection reset");
+    request(1).refuse(refused);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errors).toEqual([lost, refused]);
+  });
+
+  it("reports both errors at once when a confirmed watch fails within five seconds", async () => {
+    const { errors, request, confirm } = await unanswered();
+    const first = await request(0).answer();
+    const lost = new TypeError("network error");
+    first.fail(lost);
+    await confirm(100 + 1000);
+    const refused = new TypeError("connection reset");
+    request(1).refuse(refused);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errors).toEqual([lost, refused]);
+  });
+
+  it("drops the held error when a confirmed watch gets its own answer, even after five seconds", async () => {
+    const { informer, errors, request, confirm } = await unanswered();
+    const first = await request(0).answer();
+    first.fail(new TypeError("network error"));
+    await confirm(100 + 1000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const second = await request(1).answer();
+    expect(informer.connection).toEqual({ state: "open" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
+    // That watch was open: its loss is held again.
+    second.fail(new TypeError("network error again"));
+    await confirm(100 + 1000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
+  });
+
+  it("holds the error of a confirmed watch that got its own answer before it was lost", async () => {
+    const { errors, request, confirm } = await unanswered();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const first = await request(0).answer();
+    first.fail(new TypeError("network error"));
+    await confirm(100 + 1000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(errors).toEqual([]);
   });
 });

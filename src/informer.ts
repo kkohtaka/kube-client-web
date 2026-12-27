@@ -108,6 +108,12 @@ interface Run {
   readonly synced: Promise<void>;
   hasSynced: boolean;
   connection: InformerConnection;
+  /**
+   * Whether the current watch request has had its own answer. A connection
+   * that only its confirmation opened and that fails before is a failed
+   * attempt, not a lost open watch.
+   */
+  answered: boolean;
   /** Runs for {@link RECOVER_MS} after an open watch was lost with an error. */
   recovery?: Recovery | undefined;
 }
@@ -195,7 +201,7 @@ export class Informer<T extends KubeObject> {
 
     // An object of its own, so that a listener can tell it from the state of a later run.
     const connection = Object.freeze({ ...startedConnection });
-    const run: Run = { abort, synced, hasSynced: false, connection };
+    const run: Run = { abort, synced, hasSynced: false, connection, answered: false };
     this.#run = run;
     void this.#loop(run, resolve).then(() => reject(abort.signal.reason));
     // After the loop has set up what stop() tears down: a listener may stop.
@@ -274,18 +280,9 @@ export class Informer<T extends KubeObject> {
           backoff: this.#options.backoff,
           reconnectAfterHiddenMs,
           signal,
-          onOpen: () => {
-            const { recovery } = run;
-            if (recovery?.over) {
-              run.recovery = undefined;
-            } else if (recovery) {
-              recovery.reopened = true;
-              recovery.requested = false;
-            }
-            this.#connect(run, { state: "open" });
-          },
+          onOpen: () => this.#connect(run, { state: "open" }),
           onReconnect: ({ error }) => {
-            const wasOpen = run.connection.state === "open";
+            const wasOpen = run.connection.state === "open" && run.answered;
             this.#lost(run, error);
             if (error === undefined) {
               return;
@@ -297,11 +294,25 @@ export class Informer<T extends KubeObject> {
             }
           },
         };
-        const events = reconnectingWatch(this.#resource, options, () => {
+        const requested = (): void => {
+          run.answered = false;
           if (run.recovery) {
             run.recovery.requested = true;
           }
-        });
+        };
+        // Only the watch's own answer replaces a lost watch: a request that
+        // its confirmation opened stays under way for the five seconds.
+        const answered = (): void => {
+          run.answered = true;
+          const { recovery } = run;
+          if (recovery?.over) {
+            run.recovery = undefined;
+          } else if (recovery) {
+            recovery.reopened = true;
+            recovery.requested = false;
+          }
+        };
+        const events = reconnectingWatch(this.#resource, options, requested, answered);
         for await (const event of events) {
           watched = true;
           backoff.reset();
