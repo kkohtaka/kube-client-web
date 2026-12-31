@@ -1,5 +1,0 @@
----
-"kube-client-web": minor
----
-
-The `error` event of informers and shared informers no longer fires for every lost watch. A watch that was open and is lost is reported only if, five seconds after the loss, counted while the page runs, no new watch has opened and no new watch request is under way; the error then comes at the end of the five seconds, once. A request under way then that fails later reports the held error before its own. Firefox and WebKit hand over a watch's answer only with its first event, which for a watch that resumes can take a minute, so a request under way counts as a reconnect. A further failure within them is reported at once, with the held error before it, so a connection that keeps failing is not hidden. Browsers cut open watches around a sleep, Chromium as the machine goes to sleep and Firefox a few seconds after waking, and informers reported an error each time although nothing was missed. The `connection` state still says `reconnecting`, with the error, at the moment the watch is lost; use it to show each disconnect.
